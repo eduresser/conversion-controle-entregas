@@ -1,0 +1,47 @@
+{
+  "feature": "delivery-control",
+  "timestamp": "2026-11-26T16:33:43.777Z",
+  "gitRev": "1db1e2c",
+  "command": "python3 scripts/pytest_tap.py",
+  "reporter": "tap",
+  "exitCode": 0,
+  "testsParsed": 6,
+  "results": {
+    "AC-001": {
+      "status": "pass",
+      "testName": "tests/test_etl_pipeline.py::test_deduplication_and_idempotent_bootstrap_consolidation - @spec:AC-001",
+      "method": "tap"
+    },
+    "AC-002": {
+      "status": "pass",
+      "testName": "tests/test_etl_pipeline.py::test_heterogeneous_dates_revisions_links_types_and_inactive_bruno - @spec:AC-002",
+      "method": "tap"
+    },
+    "AC-003": {
+      "status": "pass",
+      "testName": "tests/test_workflow_and_permissions.py::test_create_delivery_planning_rules_by_type_and_premature_submit_guard - @spec:AC-003",
+      "method": "tap"
+    },
+    "AC-004": {
+      "status": "pass",
+      "testName": "tests/test_workflow_and_permissions.py::test_open_overdue_vs_historical_late_separation_and_star_schema_filters - @spec:AC-004",
+      "method": "tap"
+    },
+    "AC-005": {
+      "status": "pass",
+      "testName": "tests/test_workflow_and_permissions.py::test_client_approval_caveats_and_rework_lifecycle_with_timeline - @spec:AC-005",
+      "method": "tap"
+    },
+    "AC-006": {
+      "status": "pass",
+      "testName": "tests/test_workflow_and_permissions.py::test_strict_multi_tenant_client_isolation_and_permissions - @principle:P-002 - @spec:AC-006",
+      "method": "tap"
+    }
+  },
+  "principles": {
+    "P-002": {
+      "status": "pass",
+      "testName": "tests/test_workflow_and_permissions.py::test_strict_multi_tenant_client_isolation_and_permissions - @principle:P-002 - @spec:AC-006"
+    }
+  }
+}

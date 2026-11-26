@@ -1,0 +1,122 @@
+{
+  "schema": 1,
+  "sinais": {
+    "ARQUIVO_INEXISTENTE::delivery-control::T-001": {
+      "codigo": "ARQUIVO_INEXISTENTE",
+      "feature": "delivery-control",
+      "ref": "T-001",
+      "ocorrencias": 18,
+      "primeiraVez": "2026-11-26T14:33:16.654Z",
+      "ultimaVez": "2026-11-26T14:33:16.657Z",
+      "gitRev": null
+    },
+    "ARQUIVO_INEXISTENTE::delivery-control::T-002": {
+      "codigo": "ARQUIVO_INEXISTENTE",
+      "feature": "delivery-control",
+      "ref": "T-002",
+      "ocorrencias": 10,
+      "primeiraVez": "2026-11-26T14:33:16.657Z",
+      "ultimaVez": "2026-11-26T14:33:16.657Z",
+      "gitRev": null
+    },
+    "ARQUIVO_INEXISTENTE::delivery-control::T-003": {
+      "codigo": "ARQUIVO_INEXISTENTE",
+      "feature": "delivery-control",
+      "ref": "T-003",
+      "ocorrencias": 12,
+      "primeiraVez": "2026-11-26T14:33:16.657Z",
+      "ultimaVez": "2026-11-26T14:33:16.657Z",
+      "gitRev": null
+    },
+    "ARQUIVO_INEXISTENTE::delivery-control::T-004": {
+      "codigo": "ARQUIVO_INEXISTENTE",
+      "feature": "delivery-control",
+      "ref": "T-004",
+      "ocorrencias": 21,
+      "primeiraVez": "2026-11-26T14:33:16.657Z",
+      "ultimaVez": "2026-11-26T14:33:16.657Z",
+      "gitRev": null
+    },
+    "ARQUIVO_INEXISTENTE::delivery-control::T-005": {
+      "codigo": "ARQUIVO_INEXISTENTE",
+      "feature": "delivery-control",
+      "ref": "T-005",
+      "ocorrencias": 1,
+      "primeiraVez": "2026-11-26T14:33:16.657Z",
+      "ultimaVez": "2026-11-26T14:33:16.657Z",
+      "gitRev": null
+    },
+    "AC_SEM_TESTE::delivery-control::AC-001": {
+      "codigo": "AC_SEM_TESTE",
+      "feature": "delivery-control",
+      "ref": "AC-001",
+      "ocorrencias": 1,
+      "primeiraVez": "2026-11-26T14:33:16.657Z",
+      "ultimaVez": "2026-11-26T14:33:16.657Z",
+      "gitRev": null
+    },
+    "AC_SEM_TESTE::delivery-control::AC-002": {
+      "codigo": "AC_SEM_TESTE",
+      "feature": "delivery-control",
+      "ref": "AC-002",
+      "ocorrencias": 1,
+      "primeiraVez": "2026-11-26T14:33:16.657Z",
+      "ultimaVez": "2026-11-26T14:33:16.657Z",
+      "gitRev": null
+    },
+    "AC_SEM_TESTE::delivery-control::AC-003": {
+      "codigo": "AC_SEM_TESTE",
+      "feature": "delivery-control",
+      "ref": "AC-003",
+      "ocorrencias": 1,
+      "primeiraVez": "2026-11-26T14:33:16.657Z",
+      "ultimaVez": "2026-11-26T14:33:16.657Z",
+      "gitRev": null
+    },
+    "AC_SEM_TESTE::delivery-control::AC-004": {
+      "codigo": "AC_SEM_TESTE",
+      "feature": "delivery-control",
+      "ref": "AC-004",
+      "ocorrencias": 1,
+      "primeiraVez": "2026-11-26T14:33:16.657Z",
+      "ultimaVez": "2026-11-26T14:33:16.657Z",
+      "gitRev": null
+    },
+    "AC_SEM_TESTE::delivery-control::AC-005": {
+      "codigo": "AC_SEM_TESTE",
+      "feature": "delivery-control",
+      "ref": "AC-005",
+      "ocorrencias": 1,
+      "primeiraVez": "2026-11-26T14:33:16.657Z",
+      "ultimaVez": "2026-11-26T14:33:16.657Z",
+      "gitRev": null
+    },
+    "AC_SEM_TESTE::delivery-control::AC-006": {
+      "codigo": "AC_SEM_TESTE",
+      "feature": "delivery-control",
+      "ref": "AC-006",
+      "ocorrencias": 1,
+      "primeiraVez": "2026-11-26T14:33:16.657Z",
+      "ultimaVez": "2026-11-26T14:33:16.657Z",
+      "gitRev": null
+    },
+    "PRINCIPIO_VIOLADO::—::P-002": {
+      "codigo": "PRINCIPIO_VIOLADO",
+      "feature": "—",
+      "ref": "P-002",
+      "ocorrencias": 1,
+      "primeiraVez": "2026-11-26T14:33:16.657Z",
+      "ultimaVez": "2026-11-26T14:33:16.657Z",
+      "gitRev": null
+    },
+    "GLOB_SEM_ARQUIVOS::—::P-003": {
+      "codigo": "GLOB_SEM_ARQUIVOS",
+      "feature": "—",
+      "ref": "P-003",
+      "ocorrencias": 1,
+      "primeiraVez": "2026-11-26T14:33:16.657Z",
+      "ultimaVez": "2026-11-26T14:33:16.657Z",
+      "gitRev": null
+    }
+  }
+}

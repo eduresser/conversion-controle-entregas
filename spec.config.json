@@ -1,0 +1,23 @@
+{
+  "testCommand": "python3 scripts/pytest_tap.py",
+  "reporter": "tap",
+  "testGlobs": [
+    "backend/tests/**/*.py"
+  ],
+  "srcGlobs": [
+    "backend/app/**/*.py",
+    "frontend/src/**/*.ts",
+    "frontend/src/**/*.tsx",
+    "sql/**/*.sql"
+  ],
+  "ignoreGlobs": [
+    "node_modules/**",
+    "frontend/node_modules/**",
+    "frontend/.next/**",
+    "backend/.venv/**",
+    "**/__pycache__/**",
+    ".pytest_cache/**",
+    ".git/**",
+    ".spec/**"
+  ]
+}

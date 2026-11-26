@@ -1,0 +1,157 @@
+{
+  "runId": "conversion-controle-entregas-delivery-control-mwxnqebb",
+  "feature": "delivery-control",
+  "agent": "claude",
+  "modo": "sequencial",
+  "paralelizar": null,
+  "modeloForcado": null,
+  "esforcoForcado": null,
+  "geradoEm": "2026-11-26 14:38",
+  "branchTrabalho": "spec/delivery-control",
+  "baseDir": ".spec/features/delivery-control",
+  "specDir": ".spec",
+  "repoName": "conversion-controle-entregas",
+  "logsDir": "../onp-worktrees/conversion-controle-entregas-delivery-control-logs",
+  "ondas": [],
+  "faixas": [],
+  "sequenciais": [
+    {
+      "id": "T-001",
+      "titulo": "Infraestrutura Docker, modelos transacionais SQLAlchemy, migrações e views Star Schema",
+      "modelo": "claude-sonnet-5",
+      "esforco": "high",
+      "arquivos": [
+        "docker-compose.yml",
+        ".env.example",
+        ".gitignore",
+        "scripts/pytest_tap.py",
+        "backend/pyproject.toml",
+        "backend/Dockerfile",
+        "backend/alembic.ini",
+        "backend/alembic/env.py",
+        "backend/alembic/versions/0001_initial_schema.py",
+        "backend/app/__init__.py",
+        "backend/app/core/__init__.py",
+        "backend/app/core/config.py",
+        "backend/app/core/database.py",
+        "backend/app/core/security.py",
+        "backend/app/models/__init__.py",
+        "backend/app/models/entities.py",
+        "sql/star_schema_views.sql",
+        "sql/analytics_queries.sql"
+      ],
+      "refs": [
+        "US-001",
+        "US-002",
+        "AC-004"
+      ]
+    },
+    {
+      "id": "T-002",
+      "titulo": "Pipeline de saneamento em Pandas, bootstrap idempotente e diagnóstico de dados",
+      "modelo": "claude-sonnet-5",
+      "esforco": "high",
+      "arquivos": [
+        "backend/app/etl/__init__.py",
+        "backend/app/etl/extract.py",
+        "backend/app/etl/transform.py",
+        "backend/app/etl/load.py",
+        "backend/app/etl/diagnostics.py",
+        "backend/app/etl/cli.py",
+        "backend/tests/__init__.py",
+        "backend/tests/conftest.py",
+        "backend/tests/test_etl_pipeline.py",
+        "docs/diagnostico-dados.md"
+      ],
+      "refs": [
+        "US-001",
+        "AC-001",
+        "AC-002"
+      ]
+    },
+    {
+      "id": "T-003",
+      "titulo": "API FastAPI: autenticação, CRUD operacional, máquina de estados de aprovação e KPIs",
+      "modelo": "claude-sonnet-5",
+      "esforco": "high",
+      "arquivos": [
+        "backend/app/main.py",
+        "backend/app/schemas/__init__.py",
+        "backend/app/schemas/auth.py",
+        "backend/app/schemas/delivery.py",
+        "backend/app/services/__init__.py",
+        "backend/app/services/delivery_service.py",
+        "backend/app/api/__init__.py",
+        "backend/app/api/deps.py",
+        "backend/app/api/routes_auth.py",
+        "backend/app/api/routes_deliveries.py",
+        "backend/app/api/routes_dashboard.py",
+        "backend/tests/test_workflow_and_permissions.py"
+      ],
+      "refs": [
+        "US-002",
+        "US-003",
+        "AC-003",
+        "AC-004",
+        "AC-005",
+        "AC-006"
+      ]
+    },
+    {
+      "id": "T-004",
+      "titulo": "Aplicação Next.js: painel do analista, portal de aprovação do cliente e timeline",
+      "modelo": "claude-sonnet-5",
+      "esforco": "high",
+      "arquivos": [
+        "frontend/package.json",
+        "frontend/tsconfig.json",
+        "frontend/next.config.mjs",
+        "frontend/postcss.config.mjs",
+        "frontend/Dockerfile",
+        "frontend/src/app/globals.css",
+        "frontend/src/app/layout.tsx",
+        "frontend/src/app/page.tsx",
+        "frontend/src/app/login/page.tsx",
+        "frontend/src/app/deliveries/[id]/page.tsx",
+        "frontend/src/components/AppHeader.tsx",
+        "frontend/src/components/KpiCards.tsx",
+        "frontend/src/components/DeliveryFilters.tsx",
+        "frontend/src/components/DeliveryTable.tsx",
+        "frontend/src/components/NewDeliveryModal.tsx",
+        "frontend/src/components/ApprovalPanel.tsx",
+        "frontend/src/components/TimelineList.tsx",
+        "frontend/src/lib/types.ts",
+        "frontend/src/lib/api.ts",
+        "frontend/src/lib/auth-context.tsx",
+        "frontend/src/lib/labels.ts"
+      ],
+      "refs": [
+        "US-002",
+        "US-003",
+        "AC-003",
+        "AC-004",
+        "AC-005",
+        "AC-006"
+      ]
+    },
+    {
+      "id": "T-005",
+      "titulo": "README de produto (até 1 página) e validação integrada de ponta a ponta",
+      "modelo": "claude-sonnet-5",
+      "esforco": "medium",
+      "arquivos": [
+        "README.md"
+      ],
+      "refs": [
+        "US-001",
+        "US-002",
+        "US-003",
+        "AC-001",
+        "AC-004",
+        "AC-005"
+      ]
+    }
+  ],
+  "concluidas": [],
+  "avisos": []
+}

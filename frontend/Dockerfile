@@ -1,12 +1,12 @@
 FROM docker.io/library/node:20-alpine AS deps
 WORKDIR /app
-RUN corepack enable && corepack prepare pnpm@11.28.11 --activate
+RUN corepack enable && corepack prepare pnpm@9.15.9 --activate
 COPY package.json pnpm-lock.yaml* ./
 RUN pnpm install --frozen-lockfile --ignore-scripts || pnpm install --ignore-scripts
 
 FROM docker.io/library/node:20-alpine AS builder
 WORKDIR /app
-RUN corepack enable && corepack prepare pnpm@11.28.11 --activate
+RUN corepack enable && corepack prepare pnpm@9.15.9 --activate
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
 ARG NEXT_PUBLIC_API_URL=""

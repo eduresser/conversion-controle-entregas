@@ -1,0 +1,202 @@
+from __future__ import annotations
+
+from datetime import date
+
+from fastapi import APIRouter, Depends, Path, Query, status
+from sqlalchemy.orm import Session
+
+from app.api.deps import get_current_user, require_analyst
+from app.core.database import get_db
+from app.models.entities import User
+from app.schemas.delivery import (
+    ApprovalDecisionRequest,
+    DeliveryCreateRequest,
+    DeliveryDetailResponse,
+    DeliveryReassignRequest,
+    DeliverySubmitRequest,
+    DeliveryUpdateRequest,
+    PaginatedDeliveriesResponse,
+    ResubmitPlanningRequest,
+)
+from app.services.delivery_service import (
+    create_delivery,
+    decide_final,
+    decide_planning,
+    get_delivery_detail,
+    list_deliveries,
+    reassign_delivery,
+    resubmit_planning,
+    submit_delivery_for_approval,
+    update_delivery,
+)
+
+router = APIRouter(prefix="/api/deliveries", tags=["deliveries"])
+
+
+@router.get("", response_model=PaginatedDeliveriesResponse)
+def read_deliveries(
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=25, ge=1, le=200),
+    search: str | None = Query(default=None),
+    client_id: int | None = Query(default=None, gt=0),
+    squad_id: int | None = Query(default=None, gt=0),
+    assignee_id: int | None = Query(default=None, gt=0),
+    delivery_type: str | None = Query(default=None),
+    status_filter: str | None = Query(default=None, alias="status"),
+    overdue_only: bool = Query(default=False),
+    delivered_late_only: bool = Query(default=False),
+    awaiting_client_only: bool = Query(default=False),
+    needs_reassignment_only: bool = Query(default=False),
+    reference_date: date | None = Query(default=None),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> PaginatedDeliveriesResponse:
+    return list_deliveries(
+        db=db,
+        current_user=current_user,
+        page=page,
+        page_size=page_size,
+        search=search,
+        client_id=client_id,
+        squad_id=squad_id,
+        assignee_id=assignee_id,
+        delivery_type=delivery_type,
+        status=status_filter,
+        overdue_only=overdue_only,
+        delivered_late_only=delivered_late_only,
+        awaiting_client_only=awaiting_client_only,
+        needs_reassignment_only=needs_reassignment_only,
+        reference_date=reference_date,
+    )
+
+
+@router.post("", response_model=DeliveryDetailResponse, status_code=status.HTTP_201_CREATED)
+def post_delivery(
+    payload: DeliveryCreateRequest,
+    reference_date: date | None = Query(default=None),
+    current_user: User = Depends(require_analyst),
+    db: Session = Depends(get_db),
+) -> DeliveryDetailResponse:
+    return create_delivery(
+        db=db,
+        payload=payload,
+        current_user=current_user,
+        reference_date=reference_date,
+    )
+
+
+@router.get("/{delivery_id}", response_model=DeliveryDetailResponse)
+def read_delivery_by_id(
+    delivery_id: int = Path(..., gt=0),
+    reference_date: date | None = Query(default=None),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> DeliveryDetailResponse:
+    return get_delivery_detail(
+        db=db,
+        delivery_id=delivery_id,
+        current_user=current_user,
+        reference_date=reference_date,
+    )
+
+
+@router.patch("/{delivery_id}", response_model=DeliveryDetailResponse)
+def patch_delivery(
+    payload: DeliveryUpdateRequest,
+    delivery_id: int = Path(..., gt=0),
+    reference_date: date | None = Query(default=None),
+    current_user: User = Depends(require_analyst),
+    db: Session = Depends(get_db),
+) -> DeliveryDetailResponse:
+    return update_delivery(
+        db=db,
+        delivery_id=delivery_id,
+        payload=payload,
+        current_user=current_user,
+        reference_date=reference_date,
+    )
+
+
+@router.post("/{delivery_id}/reassign", response_model=DeliveryDetailResponse)
+def post_reassign_delivery(
+    payload: DeliveryReassignRequest,
+    delivery_id: int = Path(..., gt=0),
+    reference_date: date | None = Query(default=None),
+    current_user: User = Depends(require_analyst),
+    db: Session = Depends(get_db),
+) -> DeliveryDetailResponse:
+    return reassign_delivery(
+        db=db,
+        delivery_id=delivery_id,
+        payload=payload,
+        current_user=current_user,
+        reference_date=reference_date,
+    )
+
+
+@router.post("/{delivery_id}/submit", response_model=DeliveryDetailResponse)
+def post_submit_delivery(
+    payload: DeliverySubmitRequest,
+    delivery_id: int = Path(..., gt=0),
+    reference_date: date | None = Query(default=None),
+    current_user: User = Depends(require_analyst),
+    db: Session = Depends(get_db),
+) -> DeliveryDetailResponse:
+    return submit_delivery_for_approval(
+        db=db,
+        delivery_id=delivery_id,
+        payload=payload,
+        current_user=current_user,
+        reference_date=reference_date,
+    )
+
+
+@router.post("/{delivery_id}/resubmit-planning", response_model=DeliveryDetailResponse)
+def post_resubmit_planning(
+    payload: ResubmitPlanningRequest,
+    delivery_id: int = Path(..., gt=0),
+    reference_date: date | None = Query(default=None),
+    current_user: User = Depends(require_analyst),
+    db: Session = Depends(get_db),
+) -> DeliveryDetailResponse:
+    return resubmit_planning(
+        db=db,
+        delivery_id=delivery_id,
+        payload=payload,
+        current_user=current_user,
+        reference_date=reference_date,
+    )
+
+
+@router.post("/{delivery_id}/planning-decision", response_model=DeliveryDetailResponse)
+def post_planning_decision(
+    payload: ApprovalDecisionRequest,
+    delivery_id: int = Path(..., gt=0),
+    reference_date: date | None = Query(default=None),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> DeliveryDetailResponse:
+    return decide_planning(
+        db=db,
+        delivery_id=delivery_id,
+        payload=payload,
+        current_user=current_user,
+        reference_date=reference_date,
+    )
+
+
+@router.post("/{delivery_id}/final-decision", response_model=DeliveryDetailResponse)
+def post_final_decision(
+    payload: ApprovalDecisionRequest,
+    delivery_id: int = Path(..., gt=0),
+    reference_date: date | None = Query(default=None),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> DeliveryDetailResponse:
+    return decide_final(
+        db=db,
+        delivery_id=delivery_id,
+        payload=payload,
+        current_user=current_user,
+        reference_date=reference_date,
+    )

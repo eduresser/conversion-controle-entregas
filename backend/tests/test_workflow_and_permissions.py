@@ -1,0 +1,752 @@
+from __future__ import annotations
+
+from collections.abc import Generator
+from datetime import date
+
+from fastapi.testclient import TestClient
+import pytest
+from sqlalchemy import text
+from sqlalchemy.orm import Session
+
+from app.core.database import get_db
+from app.core.security import hash_password
+from app.main import app
+from app.models.entities import (
+    ApprovalStatus,
+    Assignee,
+    Client,
+    Delivery,
+    DeliveryStatus,
+    DeliveryType,
+    Squad,
+    User,
+    UserRole,
+)
+
+
+@pytest.fixture()
+def api_client(db_session: Session) -> Generator[TestClient, None, None]:
+    def _override_get_db() -> Generator[Session, None, None]:
+        yield db_session
+
+    app.dependency_overrides[get_db] = _override_get_db
+    try:
+        with TestClient(app) as client:
+            yield client
+    finally:
+        app.dependency_overrides.clear()
+
+
+def _seed_operational_actors(db_session: Session) -> dict[str, object]:
+    squad_azul = Squad(name="Squad Azul")
+    squad_verde = Squad(name="Squad Verde")
+    db_session.add_all([squad_azul, squad_verde])
+    db_session.flush()
+
+    ana = Assignee(name="Ana", squad_id=squad_azul.id, is_active=True)
+    bruno = Assignee(name="Bruno", squad_id=squad_verde.id, is_active=False)
+    db_session.add_all([ana, bruno])
+    db_session.flush()
+
+    client_a = Client(
+        name="Grupo Vértice Saúde",
+        slug="grupo-vertice-saude",
+        contract_due_day=5,
+        requires_legal_review=True,
+        requires_po_review=False,
+    )
+    client_b = Client(
+        name="TechNova Software",
+        slug="technova-software",
+        contract_due_day=5,
+        requires_legal_review=False,
+        requires_po_review=True,
+    )
+    db_session.add_all([client_a, client_b])
+    db_session.flush()
+
+    pwd_hash = hash_password("conversion123")
+    analyst_user = User(
+        email="analista@conversion.com.br",
+        password_hash=pwd_hash,
+        full_name="Ana — Analista de Operações",
+        role=UserRole.ANALYST.value,
+        client_id=None,
+        assignee_id=ana.id,
+        is_active=True,
+    )
+    client_a_user = User(
+        email="cliente.vertice@conversion.com.br",
+        password_hash=pwd_hash,
+        full_name="Portal Cliente — Grupo Vértice Saúde",
+        role=UserRole.CLIENT.value,
+        client_id=client_a.id,
+        is_active=True,
+    )
+    client_b_user = User(
+        email="cliente.technova@conversion.com.br",
+        password_hash=pwd_hash,
+        full_name="Portal Cliente — TechNova Software",
+        role=UserRole.CLIENT.value,
+        client_id=client_b.id,
+        is_active=True,
+    )
+    db_session.add_all([analyst_user, client_a_user, client_b_user])
+    db_session.commit()
+
+    return {
+        "squad_azul": squad_azul,
+        "squad_verde": squad_verde,
+        "ana": ana,
+        "bruno": bruno,
+        "client_a": client_a,
+        "client_b": client_b,
+        "analyst_user": analyst_user,
+        "client_a_user": client_a_user,
+        "client_b_user": client_b_user,
+    }
+
+
+def _login_headers(api_client: TestClient, email: str, password: str = "conversion123") -> dict[str, str]:
+    resp = api_client.post("/api/auth/login", json={"email": email, "password": password})
+    assert resp.status_code == 200, resp.text
+    token = resp.json()["access_token"]
+    return {"Authorization": f"Bearer {token}"}
+
+
+@pytest.mark.spec("@spec:AC-003")
+def test_create_delivery_planning_rules_by_type_and_premature_submit_guard(
+    api_client: TestClient,
+    db_session: Session,
+) -> None:
+    actors = _seed_operational_actors(db_session)
+    client_a: Client = actors["client_a"]  # type: ignore[assignment]
+    ana: Assignee = actors["ana"]  # type: ignore[assignment]
+    bruno: Assignee = actors["bruno"]  # type: ignore[assignment]
+
+    wrong_login = api_client.post(
+        "/api/auth/login",
+        json={"email": "analista@conversion.com.br", "password": "wrong-password"},
+    )
+    assert wrong_login.status_code == 401
+
+    demo_resp = api_client.get("/api/auth/demo-users")
+    assert demo_resp.status_code == 200
+    assert any(u["email"] == "analista@conversion.com.br" for u in demo_resp.json())
+
+    analyst_headers = _login_headers(api_client, "analista@conversion.com.br")
+    me_resp = api_client.get("/api/auth/me", headers=analyst_headers)
+    assert me_resp.status_code == 200
+    assert me_resp.json()["role"] == "analyst"
+
+    report_resp = api_client.post(
+        "/api/deliveries",
+        headers=analyst_headers,
+        json={
+            "client_id": client_a.id,
+            "assignee_id": ana.id,
+            "delivery_type": "report",
+            "title": "Relatório mensal 11/2026",
+            "requested_date": "2026-11-01",
+            "due_date": "2026-11-05",
+        },
+    )
+    assert report_resp.status_code == 201, report_resp.text
+    report_data = report_resp.json()
+    assert report_data["planning_approval_status"] == "not_applicable"
+    assert report_data["status"] == "in_production"
+    assert report_data["final_approval_status"] == "pending"
+    assert report_data["revision_count"] == 0
+    assert report_data["squad_name"] == "Squad Azul"
+    assert len(report_data["events"]) == 1
+    assert report_data["events"][0]["event_type"] == "created"
+    assert report_data["events"][0]["to_status"] == "in_production"
+
+    submit_report_resp = api_client.post(
+        f"/api/deliveries/{report_data['id']}/submit",
+        headers=analyst_headers,
+        json={
+            "delivery_url": "https://drive.google.com/file/d/report-nov-2026",
+            "delivered_date": "2026-11-04",
+        },
+    )
+    assert submit_report_resp.status_code == 200
+    assert submit_report_resp.json()["status"] == "pending_approval"
+
+    content_resp = api_client.post(
+        "/api/deliveries",
+        headers=analyst_headers,
+        json={
+            "client_id": client_a.id,
+            "assignee_id": ana.id,
+            "delivery_type": "content",
+            "title": "Artigo: guia de prevenção cardiovascular",
+            "requested_date": "2026-11-02",
+            "due_date": "2026-11-14",
+        },
+    )
+    assert content_resp.status_code == 201, content_resp.text
+    content_data = content_resp.json()
+    assert content_data["planning_approval_status"] == "pending"
+    assert content_data["status"] == "pending_planning"
+    assert content_data["final_approval_status"] == "pending"
+    assert content_data["revision_count"] == 0
+    assert len(content_data["events"]) == 1
+    assert content_data["events"][0]["event_type"] == "created"
+    assert content_data["events"][0]["to_status"] == "pending_planning"
+
+    analysis_resp = api_client.post(
+        "/api/deliveries",
+        headers=analyst_headers,
+        json={
+            "client_id": client_a.id,
+            "assignee_id": ana.id,
+            "delivery_type": "analysis",
+            "title": "Auditoria técnica de Core Web Vitals",
+            "requested_date": "2026-11-02",
+            "due_date": "2026-11-16",
+        },
+    )
+    assert analysis_resp.status_code == 201, analysis_resp.text
+    analysis_data = analysis_resp.json()
+    assert analysis_data["planning_approval_status"] == "pending"
+    assert analysis_data["status"] == "pending_planning"
+    assert analysis_data["events"][0]["event_type"] == "created"
+
+    premature_submit = api_client.post(
+        f"/api/deliveries/{content_data['id']}/submit",
+        headers=analyst_headers,
+        json={"delivery_url": "https://docs.google.com/document/d/premature"},
+    )
+    assert premature_submit.status_code == 400
+
+    inactive_assignee_resp = api_client.post(
+        "/api/deliveries",
+        headers=analyst_headers,
+        json={
+            "client_id": client_a.id,
+            "assignee_id": bruno.id,
+            "delivery_type": "report",
+            "title": "Relatório com analista desligado",
+            "requested_date": "2026-11-01",
+            "due_date": "2026-11-05",
+        },
+    )
+    assert inactive_assignee_resp.status_code == 400
+
+    invalid_dates_resp = api_client.post(
+        "/api/deliveries",
+        headers=analyst_headers,
+        json={
+            "client_id": client_a.id,
+            "assignee_id": ana.id,
+            "delivery_type": "report",
+            "title": "Relatório com prazo invertido",
+            "requested_date": "2026-11-10",
+            "due_date": "2026-11-05",
+        },
+    )
+    assert invalid_dates_resp.status_code == 422
+
+
+@pytest.mark.spec("@spec:AC-004")
+def test_open_overdue_vs_historical_late_separation_and_star_schema_filters(
+    api_client: TestClient,
+    db_session: Session,
+) -> None:
+    actors = _seed_operational_actors(db_session)
+    client_a: Client = actors["client_a"]  # type: ignore[assignment]
+    client_b: Client = actors["client_b"]  # type: ignore[assignment]
+    squad_azul: Squad = actors["squad_azul"]  # type: ignore[assignment]
+    squad_verde: Squad = actors["squad_verde"]  # type: ignore[assignment]
+    ana: Assignee = actors["ana"]  # type: ignore[assignment]
+    bruno: Assignee = actors["bruno"]  # type: ignore[assignment]
+
+    d_hist_late = Delivery(
+        legacy_id=501,
+        client_id=client_a.id,
+        squad_id=squad_azul.id,
+        assignee_id=ana.id,
+        delivery_type=DeliveryType.REPORT.value,
+        title="Relatório mensal 09/2026 entregue com atraso",
+        requested_date=date(2026, 9, 1),
+        due_date=date(2026, 9, 5),
+        delivered_date=date(2026, 9, 9),
+        status=DeliveryStatus.APPROVED.value,
+        planning_approval_status=ApprovalStatus.NOT_APPLICABLE.value,
+        final_approval_status=ApprovalStatus.APPROVED.value,
+        revision_count=0,
+        quality_flags=[],
+    )
+    d_hist_on_time = Delivery(
+        legacy_id=502,
+        client_id=client_a.id,
+        squad_id=squad_azul.id,
+        assignee_id=ana.id,
+        delivery_type=DeliveryType.CONTENT.value,
+        title="Artigo institucional entregue no prazo",
+        requested_date=date(2026, 9, 10),
+        due_date=date(2026, 9, 20),
+        delivered_date=date(2026, 9, 18),
+        status=DeliveryStatus.APPROVED.value,
+        planning_approval_status=ApprovalStatus.APPROVED.value,
+        final_approval_status=ApprovalStatus.APPROVED.value,
+        revision_count=1,
+        quality_flags=[],
+    )
+    d_open_overdue_orphan = Delivery(
+        legacy_id=503,
+        client_id=client_b.id,
+        squad_id=squad_verde.id,
+        assignee_id=bruno.id,
+        delivery_type=DeliveryType.ANALYSIS.value,
+        title="Auditoria semântica pendente com Bruno",
+        requested_date=date(2026, 10, 5),
+        due_date=date(2026, 10, 20),
+        delivered_date=None,
+        status=DeliveryStatus.IN_PRODUCTION.value,
+        planning_approval_status=ApprovalStatus.APPROVED.value,
+        final_approval_status=ApprovalStatus.PENDING.value,
+        revision_count=0,
+        quality_flags=["inactive_assignee_open"],
+    )
+    d_open_on_track = Delivery(
+        legacy_id=504,
+        client_id=client_b.id,
+        squad_id=squad_azul.id,
+        assignee_id=ana.id,
+        delivery_type=DeliveryType.CONTENT.value,
+        title="Pauta sazonal Black Friday",
+        requested_date=date(2026, 10, 25),
+        due_date=date(2026, 11, 8),
+        delivered_date=None,
+        status=DeliveryStatus.PENDING_PLANNING.value,
+        planning_approval_status=ApprovalStatus.PENDING.value,
+        final_approval_status=ApprovalStatus.PENDING.value,
+        revision_count=0,
+        quality_flags=[],
+    )
+    d_cancelled_past = Delivery(
+        legacy_id=505,
+        client_id=client_a.id,
+        squad_id=squad_verde.id,
+        assignee_id=bruno.id,
+        delivery_type=DeliveryType.CONTENT.value,
+        title="Campanha cancelada pelo cliente",
+        requested_date=date(2026, 10, 1),
+        due_date=date(2026, 10, 10),
+        delivered_date=None,
+        status=DeliveryStatus.CANCELLED.value,
+        planning_approval_status=ApprovalStatus.PENDING.value,
+        final_approval_status=ApprovalStatus.PENDING.value,
+        revision_count=0,
+        quality_flags=["cancelled_in_notes"],
+    )
+    db_session.add_all(
+        [d_hist_late, d_hist_on_time, d_open_overdue_orphan, d_open_on_track, d_cancelled_past]
+    )
+    db_session.commit()
+
+    analyst_headers = _login_headers(api_client, "analista@conversion.com.br")
+
+    summary_cutoff = api_client.get(
+        "/api/dashboard/summary",
+        headers=analyst_headers,
+        params={"reference_date": "2026-10-31"},
+    )
+    assert summary_cutoff.status_code == 200, summary_cutoff.text
+    kpis = summary_cutoff.json()
+    assert kpis["total_deliveries"] == 5
+    assert kpis["approved_total"] == 2
+    assert kpis["cancelled_total"] == 1
+    assert kpis["open_deliveries"] == 2
+    assert kpis["currently_overdue"] == 1
+    assert kpis["on_track_open"] == 1
+    assert kpis["awaiting_client_action"] == 1
+    assert kpis["needs_reassignment"] == 1
+    assert kpis["delivered_late_historical"] == 1
+
+    star_row = db_session.execute(
+        text(
+            """
+            SELECT
+                COUNT(*) FILTER (WHERE is_currently_overdue_at_cutoff) AS overdue_cutoff,
+                COUNT(*) FILTER (WHERE is_delivered_late) AS delivered_late,
+                COUNT(*) FILTER (WHERE needs_reassignment) AS orphans
+            FROM fact_deliveries
+            """
+        )
+    ).mappings().one()
+    assert int(star_row["overdue_cutoff"]) == kpis["currently_overdue"] == 1
+    assert int(star_row["delivered_late"]) == kpis["delivered_late_historical"] == 1
+    assert int(star_row["orphans"]) == kpis["needs_reassignment"] == 1
+
+    overdue_list = api_client.get(
+        "/api/deliveries",
+        headers=analyst_headers,
+        params={"overdue_only": "true", "reference_date": "2026-10-31"},
+    ).json()
+    assert overdue_list["total"] == 1
+    assert overdue_list["items"][0]["id"] == d_open_overdue_orphan.id
+    assert overdue_list["items"][0]["is_currently_overdue"] is True
+    assert overdue_list["items"][0]["is_delivered_late"] is False
+    assert overdue_list["items"][0]["days_overdue"] == 11
+    assert overdue_list["items"][0]["needs_reassignment"] is True
+
+    late_list = api_client.get(
+        "/api/deliveries",
+        headers=analyst_headers,
+        params={"delivered_late_only": "true", "reference_date": "2026-10-31"},
+    ).json()
+    assert late_list["total"] == 1
+    assert late_list["items"][0]["id"] == d_hist_late.id
+    assert late_list["items"][0]["is_delivered_late"] is True
+    assert late_list["items"][0]["is_currently_overdue"] is False
+
+    orphan_list = api_client.get(
+        "/api/deliveries",
+        headers=analyst_headers,
+        params={"needs_reassignment_only": "true", "reference_date": "2026-10-31"},
+    ).json()
+    assert orphan_list["total"] == 1
+    assert orphan_list["items"][0]["id"] == d_open_overdue_orphan.id
+
+    filtered_combo = api_client.get(
+        "/api/deliveries",
+        headers=analyst_headers,
+        params={
+            "client_id": client_b.id,
+            "squad_id": squad_azul.id,
+            "assignee_id": ana.id,
+            "delivery_type": "content",
+            "status": "pending_planning",
+            "search": "Black Friday",
+            "reference_date": "2026-10-31",
+        },
+    ).json()
+    assert filtered_combo["total"] == 1
+    assert filtered_combo["items"][0]["id"] == d_open_on_track.id
+
+    search_by_legacy = api_client.get(
+        "/api/deliveries",
+        headers=analyst_headers,
+        params={"search": "#501", "reference_date": "2026-10-31"},
+    ).json()
+    assert search_by_legacy["total"] == 1
+    assert search_by_legacy["items"][0]["legacy_id"] == 501
+
+    reassign_resp = api_client.post(
+        f"/api/deliveries/{d_open_overdue_orphan.id}/reassign",
+        headers=analyst_headers,
+        params={"reference_date": "2026-10-31"},
+        json={"assignee_id": ana.id, "comment": "Redistribuída após desligamento do Bruno."},
+    )
+    assert reassign_resp.status_code == 200, reassign_resp.text
+    reassigned_body = reassign_resp.json()
+    assert reassigned_body["assignee_id"] == ana.id
+    assert reassigned_body["needs_reassignment"] is False
+    assert "inactive_assignee_open" not in reassigned_body["quality_flags"]
+    assert reassigned_body["events"][-1]["event_type"] == "reassigned"
+
+    summary_after_reassign = api_client.get(
+        "/api/dashboard/summary",
+        headers=analyst_headers,
+        params={"reference_date": "2026-10-31"},
+    ).json()
+    assert summary_after_reassign["needs_reassignment"] == 0
+
+
+@pytest.mark.spec("@spec:AC-005")
+def test_client_approval_caveats_and_rework_lifecycle_with_timeline(
+    api_client: TestClient,
+    db_session: Session,
+) -> None:
+    actors = _seed_operational_actors(db_session)
+    client_a: Client = actors["client_a"]  # type: ignore[assignment]
+    ana: Assignee = actors["ana"]  # type: ignore[assignment]
+
+    analyst_headers = _login_headers(api_client, "analista@conversion.com.br")
+    client_headers = _login_headers(api_client, "cliente.vertice@conversion.com.br")
+
+    created_resp = api_client.post(
+        "/api/deliveries",
+        headers=analyst_headers,
+        json={
+            "client_id": client_a.id,
+            "assignee_id": ana.id,
+            "delivery_type": "analysis",
+            "title": "Análise competitiva de buscadores de saúde",
+            "requested_date": "2026-10-10",
+            "due_date": "2026-10-25",
+        },
+    )
+    assert created_resp.status_code == 201
+    delivery_id = created_resp.json()["id"]
+
+    missing_comment_plan = api_client.post(
+        f"/api/deliveries/{delivery_id}/planning-decision",
+        headers=client_headers,
+        json={"decision": "request_changes"},
+    )
+    assert missing_comment_plan.status_code == 400
+
+    reject_plan_resp = api_client.post(
+        f"/api/deliveries/{delivery_id}/planning-decision",
+        headers=client_headers,
+        json={
+            "decision": "request_changes",
+            "comment": "Incluir concorrentes regionais do Sudeste no escopo.",
+        },
+    )
+    assert reject_plan_resp.status_code == 200
+    assert reject_plan_resp.json()["planning_approval_status"] == "rejected"
+    assert reject_plan_resp.json()["status"] == "changes_requested"
+    assert reject_plan_resp.json()["revision_count"] == 1
+
+    resubmit_plan_resp = api_client.post(
+        f"/api/deliveries/{delivery_id}/resubmit-planning",
+        headers=analyst_headers,
+        json={"comment": "Escopo atualizado com 4 concorrentes do Sudeste."},
+    )
+    assert resubmit_plan_resp.status_code == 200
+    assert resubmit_plan_resp.json()["status"] == "pending_planning"
+    assert resubmit_plan_resp.json()["planning_approval_status"] == "pending"
+
+    missing_caveat_comment = api_client.post(
+        f"/api/deliveries/{delivery_id}/planning-decision",
+        headers=client_headers,
+        json={"decision": "approve_with_caveats", "comment": "   "},
+    )
+    assert missing_caveat_comment.status_code == 400
+
+    approve_plan_caveats = api_client.post(
+        f"/api/deliveries/{delivery_id}/planning-decision",
+        headers=client_headers,
+        json={
+            "decision": "approve_with_caveats",
+            "comment": "Aprovado com ressalva: validar termos médicos com o jurídico.",
+        },
+    )
+    assert approve_plan_caveats.status_code == 200
+    assert approve_plan_caveats.json()["planning_approval_status"] == "approved_with_caveats"
+    assert approve_plan_caveats.json()["status"] == "in_production"
+    assert approve_plan_caveats.json()["revision_count"] == 1
+
+    submit_v1 = api_client.post(
+        f"/api/deliveries/{delivery_id}/submit",
+        headers=analyst_headers,
+        json={
+            "delivery_url": "https://docs.google.com/presentation/d/analise-v1",
+            "delivered_date": "2026-10-22",
+            "comment": "Primeira versão pronta para validação.",
+        },
+    )
+    assert submit_v1.status_code == 200
+    assert submit_v1.json()["status"] == "pending_approval"
+    assert submit_v1.json()["final_approval_status"] == "pending"
+
+    missing_final_comment = api_client.post(
+        f"/api/deliveries/{delivery_id}/final-decision",
+        headers=client_headers,
+        json={"decision": "request_changes"},
+    )
+    assert missing_final_comment.status_code == 400
+
+    request_final_changes = api_client.post(
+        f"/api/deliveries/{delivery_id}/final-decision",
+        headers=client_headers,
+        json={
+            "decision": "request_changes",
+            "comment": "Ajustar disclaimer regulatório no slide 8 conforme orientação jurídica.",
+        },
+    )
+    assert request_final_changes.status_code == 200
+    assert request_final_changes.json()["final_approval_status"] == "rejected"
+    assert request_final_changes.json()["status"] == "changes_requested"
+    assert request_final_changes.json()["revision_count"] == 2
+
+    submit_v2 = api_client.post(
+        f"/api/deliveries/{delivery_id}/submit",
+        headers=analyst_headers,
+        json={
+            "delivery_url": "https://docs.google.com/presentation/d/analise-v2",
+            "delivered_date": "2026-10-24",
+            "comment": "Versão 2 com disclaimer jurídico revisado.",
+        },
+    )
+    assert submit_v2.status_code == 200
+    assert submit_v2.json()["status"] == "pending_approval"
+
+    approve_final = api_client.post(
+        f"/api/deliveries/{delivery_id}/final-decision",
+        headers=client_headers,
+        json={"decision": "approve", "comment": "Tudo certo, material excelente!"},
+    )
+    assert approve_final.status_code == 200
+    final_detail = approve_final.json()
+    assert final_detail["status"] == "approved"
+    assert final_detail["final_approval_status"] == "approved"
+    assert final_detail["revision_count"] == 2
+    assert final_detail["delivery_url"] == "https://docs.google.com/presentation/d/analise-v2"
+
+    events = final_detail["events"]
+    assert [ev["event_type"] for ev in events] == [
+        "created",
+        "planning_changes_requested",
+        "status_changed",
+        "planning_approved",
+        "submitted_for_approval",
+        "final_changes_requested",
+        "submitted_for_approval",
+        "final_approved",
+    ]
+    assert events[1]["actor_label"] == "Portal Cliente — Grupo Vértice Saúde"
+    assert "Sudeste" in events[1]["comment"]
+    assert events[3]["comment"] == "Aprovado com ressalva: validar termos médicos com o jurídico."
+    assert events[5]["comment"] == "Ajustar disclaimer regulatório no slide 8 conforme orientação jurídica."
+    assert events[7]["to_status"] == "approved"
+
+
+@pytest.mark.spec("@spec:AC-006")
+@pytest.mark.principle("@principle:P-002")
+def test_strict_multi_tenant_client_isolation_and_permissions(
+    api_client: TestClient,
+    db_session: Session,
+) -> None:
+    actors = _seed_operational_actors(db_session)
+    client_a: Client = actors["client_a"]  # type: ignore[assignment]
+    client_b: Client = actors["client_b"]  # type: ignore[assignment]
+    ana: Assignee = actors["ana"]  # type: ignore[assignment]
+
+    analyst_headers = _login_headers(api_client, "analista@conversion.com.br")
+    client_a_headers = _login_headers(api_client, "cliente.vertice@conversion.com.br")
+    client_b_headers = _login_headers(api_client, "cliente.technova@conversion.com.br")
+
+    own_delivery = api_client.post(
+        "/api/deliveries",
+        headers=analyst_headers,
+        json={
+            "client_id": client_a.id,
+            "assignee_id": ana.id,
+            "delivery_type": "content",
+            "title": "Artigo exclusivo Vértice Saúde",
+            "requested_date": "2026-10-15",
+            "due_date": "2026-10-28",
+        },
+    ).json()
+
+    other_planning_delivery = api_client.post(
+        "/api/deliveries",
+        headers=analyst_headers,
+        json={
+            "client_id": client_b.id,
+            "assignee_id": ana.id,
+            "delivery_type": "content",
+            "title": "Artigo confidencial TechNova",
+            "requested_date": "2026-10-15",
+            "due_date": "2026-10-28",
+        },
+    ).json()
+
+    other_report = api_client.post(
+        "/api/deliveries",
+        headers=analyst_headers,
+        json={
+            "client_id": client_b.id,
+            "assignee_id": ana.id,
+            "delivery_type": "report",
+            "title": "Relatório executivo TechNova",
+            "requested_date": "2026-10-15",
+            "due_date": "2026-10-28",
+        },
+    ).json()
+    api_client.post(
+        f"/api/deliveries/{other_report['id']}/submit",
+        headers=analyst_headers,
+        json={"delivery_url": "https://drive.google.com/file/d/technova-report"},
+    )
+
+    list_own = api_client.get("/api/deliveries", headers=client_a_headers).json()
+    assert list_own["total"] == 1
+    assert [item["id"] for item in list_own["items"]] == [own_delivery["id"]]
+    assert all(item["client_id"] == client_a.id for item in list_own["items"])
+
+    list_spoofed = api_client.get(
+        "/api/deliveries",
+        headers=client_a_headers,
+        params={"client_id": client_b.id},
+    ).json()
+    assert list_spoofed["total"] == 1
+    assert [item["id"] for item in list_spoofed["items"]] == [own_delivery["id"]]
+
+    meta_client_a = api_client.get("/api/metadata", headers=client_a_headers).json()
+    assert [c["id"] for c in meta_client_a["clients"]] == [client_a.id]
+
+    summary_spoofed = api_client.get(
+        "/api/dashboard/summary",
+        headers=client_a_headers,
+        params={"client_id": client_b.id},
+    ).json()
+    assert summary_spoofed["scoped_client_id"] == client_a.id
+    assert summary_spoofed["total_deliveries"] == 1
+
+    forbidden_detail = api_client.get(
+        f"/api/deliveries/{other_planning_delivery['id']}",
+        headers=client_a_headers,
+    )
+    assert forbidden_detail.status_code == 403
+
+    forbidden_plan = api_client.post(
+        f"/api/deliveries/{other_planning_delivery['id']}/planning-decision",
+        headers=client_a_headers,
+        json={"decision": "approve"},
+    )
+    assert forbidden_plan.status_code == 403
+
+    forbidden_final = api_client.post(
+        f"/api/deliveries/{other_report['id']}/final-decision",
+        headers=client_a_headers,
+        json={"decision": "approve"},
+    )
+    assert forbidden_final.status_code == 403
+
+    verify_b_untouched = api_client.get(
+        f"/api/deliveries/{other_planning_delivery['id']}",
+        headers=client_b_headers,
+    ).json()
+    assert verify_b_untouched["status"] == "pending_planning"
+    assert verify_b_untouched["planning_approval_status"] == "pending"
+
+    forbidden_create = api_client.post(
+        "/api/deliveries",
+        headers=client_a_headers,
+        json={
+            "client_id": client_a.id,
+            "delivery_type": "report",
+            "title": "Tentativa de criação por cliente",
+            "requested_date": "2026-10-20",
+            "due_date": "2026-10-25",
+        },
+    )
+    assert forbidden_create.status_code == 403
+
+    forbidden_patch = api_client.patch(
+        f"/api/deliveries/{own_delivery['id']}",
+        headers=client_a_headers,
+        json={"title": "Tentativa de edição por cliente"},
+    )
+    assert forbidden_patch.status_code == 403
+
+    forbidden_reassign = api_client.post(
+        f"/api/deliveries/{own_delivery['id']}/reassign",
+        headers=client_a_headers,
+        json={"assignee_id": ana.id},
+    )
+    assert forbidden_reassign.status_code == 403
+
+    forbidden_submit = api_client.post(
+        f"/api/deliveries/{own_delivery['id']}/submit",
+        headers=client_a_headers,
+        json={"delivery_url": "https://drive.google.com/file/d/client-attempt"},
+    )
+    assert forbidden_submit.status_code == 403

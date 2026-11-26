@@ -1,7 +1,7 @@
 # Spec: Controle de Entregas e Pipeline Analítico (Conversion)
 
 > feature: delivery-control
-> status: pronta
+> status: auditada
 
 ## Contexto
 

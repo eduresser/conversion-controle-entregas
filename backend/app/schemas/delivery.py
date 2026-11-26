@@ -1,0 +1,314 @@
+from __future__ import annotations
+
+from datetime import date, datetime
+from typing import Literal
+from urllib.parse import urlparse
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+DeliveryTypeLiteral = Literal["report", "analysis", "content"]
+DeliveryStatusLiteral = Literal[
+    "pending_planning",
+    "in_production",
+    "pending_approval",
+    "changes_requested",
+    "approved",
+    "cancelled",
+]
+ApprovalDecisionLiteral = Literal["approve", "approve_with_caveats", "request_changes"]
+
+
+def validate_http_url(raw_url: str) -> str:
+    cleaned = raw_url.strip()
+    parsed = urlparse(cleaned)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ValueError("Invalid delivery_url: expected a valid http:// or https:// URL.")
+    return cleaned
+
+
+class ClientOption(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+    slug: str
+    contract_due_day: int | None = None
+    requires_legal_review: bool = False
+    requires_po_review: bool = False
+
+
+class SquadOption(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+
+
+class AssigneeOption(BaseModel):
+    id: int
+    name: str
+    squad_id: int | None = None
+    squad_name: str | None = None
+    is_active: bool
+
+
+class DeliveryTypeOption(BaseModel):
+    key: str
+    label_pt: str
+    requires_planning_approval: bool
+
+
+class StatusOption(BaseModel):
+    key: str
+    label_pt: str
+    is_terminal: bool
+    funnel_order: int
+
+
+class MetadataResponse(BaseModel):
+    clients: list[ClientOption]
+    squads: list[SquadOption]
+    assignees: list[AssigneeOption]
+    delivery_types: list[DeliveryTypeOption]
+    statuses: list[StatusOption]
+    cutoff_reference_date: date
+
+
+class SquadBreakdownItem(BaseModel):
+    squad_name: str
+    total_deliveries: int
+    open_deliveries: int
+    currently_overdue: int
+    delivered_late_historical: int
+    needs_reassignment: int
+
+
+class DeliveryTypeBreakdownItem(BaseModel):
+    delivery_type: str
+    label_pt: str
+    total_deliveries: int
+    open_deliveries: int
+    currently_overdue: int
+    delivered_late_historical: int
+
+
+class StatusBreakdownItem(BaseModel):
+    status: str
+    label_pt: str
+    is_terminal: bool
+    funnel_order: int
+    count: int
+
+
+class DashboardSummaryResponse(BaseModel):
+    reference_date: date
+    scoped_client_id: int | None = None
+    total_deliveries: int
+    open_deliveries: int
+    currently_overdue: int
+    on_track_open: int
+    awaiting_client_action: int
+    needs_reassignment: int
+    delivered_late_historical: int
+    approved_total: int
+    cancelled_total: int
+    by_squad: list[SquadBreakdownItem]
+    by_delivery_type: list[DeliveryTypeBreakdownItem]
+    by_status: list[StatusBreakdownItem]
+
+
+class DeliveryEventResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    delivery_id: int
+    actor_user_id: int | None = None
+    actor_label: str
+    event_type: str
+    from_status: str | None = None
+    to_status: str | None = None
+    comment: str | None = None
+    created_at: datetime
+
+
+class DeliveryItemResponse(BaseModel):
+    id: int
+    legacy_id: int | None = None
+    client_id: int
+    client_name: str
+    squad_id: int | None = None
+    squad_name: str | None = None
+    assignee_id: int | None = None
+    assignee_name: str | None = None
+    assignee_is_active: bool | None = None
+    delivery_type: str
+    raw_subtype: str | None = None
+    title: str
+    requested_date: date
+    due_date: date | None = None
+    delivered_date: date | None = None
+    status: str
+    planning_approval_status: str
+    final_approval_status: str
+    revision_count: int | None = None
+    delivery_url: str | None = None
+    delivery_reference: str | None = None
+    notes: str | None = None
+    quality_flags: list[str]
+    is_currently_overdue: bool
+    is_delivered_late: bool
+    days_overdue: int
+    historical_delay_days: int = 0
+    needs_reassignment: bool
+    created_at: datetime
+    updated_at: datetime
+
+
+class DeliveryDetailResponse(DeliveryItemResponse):
+    events: list[DeliveryEventResponse]
+
+
+class PaginatedDeliveriesResponse(BaseModel):
+    page: int
+    page_size: int
+    total: int
+    total_pages: int
+    reference_date: date
+    items: list[DeliveryItemResponse]
+
+
+class DeliveryCreateRequest(BaseModel):
+    client_id: int = Field(..., gt=0)
+    squad_id: int | None = Field(default=None, gt=0)
+    assignee_id: int | None = Field(default=None, gt=0)
+    delivery_type: DeliveryTypeLiteral
+    raw_subtype: str | None = Field(default=None, max_length=100)
+    title: str = Field(..., min_length=2, max_length=300)
+    requested_date: date = Field(default_factory=date.today)
+    due_date: date
+    delivery_url: str | None = Field(default=None, max_length=1024)
+    notes: str | None = None
+
+    @field_validator("title")
+    @classmethod
+    def _clean_title(cls, value: str) -> str:
+        cleaned = value.strip()
+        if len(cleaned) < 2:
+            raise ValueError("Invalid title: expected at least 2 non-space characters.")
+        return cleaned
+
+    @field_validator("raw_subtype", "notes")
+    @classmethod
+    def _clean_optional_text(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned if cleaned else None
+
+    @field_validator("delivery_url")
+    @classmethod
+    def _clean_optional_url(cls, value: str | None) -> str | None:
+        if value is None or not value.strip():
+            return None
+        return validate_http_url(value)
+
+    @model_validator(mode="after")
+    def _validate_dates(self) -> DeliveryCreateRequest:
+        if self.due_date < self.requested_date:
+            raise ValueError("Invalid due_date: expected due_date on or after requested_date.")
+        return self
+
+
+class DeliveryUpdateRequest(BaseModel):
+    title: str | None = Field(default=None, min_length=2, max_length=300)
+    due_date: date | None = None
+    squad_id: int | None = Field(default=None, gt=0)
+    assignee_id: int | None = Field(default=None, gt=0)
+    status: DeliveryStatusLiteral | None = None
+    delivery_url: str | None = Field(default=None, max_length=1024)
+    notes: str | None = None
+    comment: str | None = None
+
+    @field_validator("title")
+    @classmethod
+    def _clean_title(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if len(cleaned) < 2:
+            raise ValueError("Invalid title: expected at least 2 non-space characters.")
+        return cleaned
+
+    @field_validator("notes", "comment")
+    @classmethod
+    def _clean_optional_text(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned if cleaned else None
+
+    @field_validator("delivery_url")
+    @classmethod
+    def _clean_optional_url(cls, value: str | None) -> str | None:
+        if value is None or not value.strip():
+            return None
+        return validate_http_url(value)
+
+
+class DeliveryReassignRequest(BaseModel):
+    assignee_id: int = Field(..., gt=0)
+    squad_id: int | None = Field(default=None, gt=0)
+    comment: str | None = None
+
+    @field_validator("comment")
+    @classmethod
+    def _clean_comment(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned if cleaned else None
+
+
+class DeliverySubmitRequest(BaseModel):
+    delivery_url: str = Field(..., min_length=8, max_length=1024)
+    delivered_date: date | None = None
+    comment: str | None = None
+
+    @field_validator("delivery_url")
+    @classmethod
+    def _validate_url(cls, value: str) -> str:
+        return validate_http_url(value)
+
+    @field_validator("comment")
+    @classmethod
+    def _clean_comment(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned if cleaned else None
+
+
+class ResubmitPlanningRequest(BaseModel):
+    due_date: date | None = None
+    comment: str | None = None
+
+    @field_validator("comment")
+    @classmethod
+    def _clean_comment(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned if cleaned else None
+
+
+class ApprovalDecisionRequest(BaseModel):
+    decision: ApprovalDecisionLiteral
+    comment: str | None = None
+
+    @field_validator("comment")
+    @classmethod
+    def _clean_comment(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned if cleaned else None

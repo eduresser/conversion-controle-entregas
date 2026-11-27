@@ -27,13 +27,14 @@ interface AuthContextValue {
   loginWithCredentials: (
     email: string,
     password: string
-  ) => Promise<{ ok: boolean; error?: string }>;
+  ) => Promise<{ ok: boolean; user?: UserProfile; error?: string }>;
   loginAsDemoUser: (
     demoUser: DemoUserItem
-  ) => Promise<{ ok: boolean; error?: string }>;
+  ) => Promise<{ ok: boolean; user?: UserProfile; error?: string }>;
   logout: () => void;
   setReferencePreset: (mode: "cutoff" | "today") => void;
   setCustomReferenceDate: (isoDate: string) => void;
+  applyReferenceParam: (refParam: string | null) => void;
 }
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
@@ -160,7 +161,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     async (
       email: string,
       password: string
-    ): Promise<{ ok: boolean; error?: string }> => {
+    ): Promise<{ ok: boolean; user?: UserProfile; error?: string }> => {
       const cleanedEmail = email.trim().toLowerCase();
       if (!cleanedEmail || !cleanedEmail.includes("@")) {
         return {
@@ -181,7 +182,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
 
       persistSession(result.data.access_token, result.data.user);
-      return { ok: true };
+      return { ok: true, user: result.data.user };
     },
     [persistSession]
   );
@@ -189,7 +190,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const loginAsDemoUser = useCallback(
     async (
       demoUser: DemoUserItem
-    ): Promise<{ ok: boolean; error?: string }> => {
+    ): Promise<{ ok: boolean; user?: UserProfile; error?: string }> => {
       return loginWithCredentials(demoUser.email, demoUser.password_hint);
     },
     [loginWithCredentials]
@@ -234,6 +235,26 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  const applyReferenceParam = useCallback(
+    (refParam: string | null) => {
+      if (!refParam) {
+        return;
+      }
+      if (refParam === "today") {
+        setReferencePreset("today");
+        return;
+      }
+      if (refParam === "cutoff" || refParam === CUTOFF_REFERENCE_DATE) {
+        setReferencePreset("cutoff");
+        return;
+      }
+      if (isValidIsoDate(refParam)) {
+        setCustomReferenceDate(refParam);
+      }
+    },
+    [setReferencePreset, setCustomReferenceDate]
+  );
+
   const contextValue = useMemo<AuthContextValue>(
     () => ({
       token,
@@ -247,6 +268,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       logout: clearSession,
       setReferencePreset,
       setCustomReferenceDate,
+      applyReferenceParam,
     }),
     [
       token,
@@ -260,6 +282,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       clearSession,
       setReferencePreset,
       setCustomReferenceDate,
+      applyReferenceParam,
     ]
   );
 

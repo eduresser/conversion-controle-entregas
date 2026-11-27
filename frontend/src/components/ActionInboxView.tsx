@@ -22,7 +22,12 @@ import {
   formatDatePtBr,
   getDeliveryCode,
 } from "@/lib/labels";
-import type { AssigneeOption, DeliveryItem, UserRole } from "@/lib/types";
+import type {
+  AssigneeOption,
+  DeliveryItem,
+  InboxSectionKey,
+  UserRole,
+} from "@/lib/types";
 
 interface ActionInboxViewProps {
   role: UserRole;
@@ -30,8 +35,11 @@ interface ActionInboxViewProps {
   referenceDate: string;
   assignees: AssigneeOption[];
   selectedDeliveryId?: number | null;
+  activeSection?: InboxSectionKey | null;
   refreshTick: number;
   onSelectDelivery: (deliveryId: number) => void;
+  onChangeSection?: (section: InboxSectionKey | null) => void;
+  onVisibleIdsChange?: (ids: number[]) => void;
   onMutated: () => void;
 }
 
@@ -134,14 +142,33 @@ function CollapsibleActionSection({
   );
 }
 
+const SECTION_ID_TO_URL_KEY: Record<string, Exclude<InboxSectionKey, "all">> = {
+  "analyst-orphans": "orphans",
+  "analyst-changes": "changes",
+  "analyst-overdue": "overdue",
+  "client-final": "final",
+  "client-planning": "planning",
+};
+
+const URL_KEY_TO_SECTION_ID: Record<Exclude<InboxSectionKey, "all">, string> = {
+  orphans: "analyst-orphans",
+  changes: "analyst-changes",
+  overdue: "analyst-overdue",
+  final: "client-final",
+  planning: "client-planning",
+};
+
 export function ActionInboxView({
   role,
   token,
   referenceDate,
   assignees,
   selectedDeliveryId = null,
+  activeSection = null,
   refreshTick,
   onSelectDelivery,
+  onChangeSection,
+  onVisibleIdsChange,
   onMutated,
 }: ActionInboxViewProps) {
   const isAnalyst = role === "analyst";
@@ -154,7 +181,6 @@ export function ActionInboxView({
   const [changesBucket, setChangesBucket] = useState<QueueBucket>(EMPTY_BUCKET);
   const [overdueBucket, setOverdueBucket] = useState<QueueBucket>(EMPTY_BUCKET);
 
-  // All action sections start collapsed by default and open their table on click
   const [openSections, setOpenSections] = useState<Record<string, boolean>>({});
 
   const [bulkAssigneeId, setBulkAssigneeId] = useState("");
@@ -165,8 +191,121 @@ export function ActionInboxView({
     [assignees]
   );
 
+  const availableSectionIds = useMemo(() => {
+    if (!isAnalyst) {
+      const hasFinal = awaitingBucket.items.some(
+        (item) => item.status === "pending_approval"
+      );
+      const hasPlanning = awaitingBucket.items.some(
+        (item) => item.status === "pending_planning"
+      );
+      return [
+        ...(hasFinal ? ["client-final"] : []),
+        ...(hasPlanning ? ["client-planning"] : []),
+      ];
+    }
+    return [
+      ...(orphanBucket.total > 0 ? ["analyst-orphans"] : []),
+      ...(changesBucket.total > 0 ? ["analyst-changes"] : []),
+      ...(overdueBucket.total > 0 ? ["analyst-overdue"] : []),
+    ];
+  }, [
+    isAnalyst,
+    awaitingBucket.items,
+    orphanBucket.total,
+    changesBucket.total,
+    overdueBucket.total,
+  ]);
+
+  useEffect(() => {
+    if (!activeSection) {
+      setOpenSections({});
+      return;
+    }
+    if (activeSection === "all") {
+      const allOpen: Record<string, boolean> = {};
+      for (const id of availableSectionIds) {
+        allOpen[id] = true;
+      }
+      setOpenSections(allOpen);
+      return;
+    }
+    const mappedId = URL_KEY_TO_SECTION_ID[activeSection];
+    if (mappedId) {
+      setOpenSections({ [mappedId]: true });
+    }
+  }, [activeSection, availableSectionIds]);
+
+  useEffect(() => {
+    if (!onVisibleIdsChange) {
+      return;
+    }
+    const orderedIds: number[] = [];
+    const seen = new Set<number>();
+    const pushItems = (list: DeliveryItem[]) => {
+      for (const item of list) {
+        if (!seen.has(item.id)) {
+          seen.add(item.id);
+          orderedIds.push(item.id);
+        }
+      }
+    };
+    if (!isAnalyst) {
+      if (openSections["client-final"]) {
+        pushItems(
+          awaitingBucket.items.filter((i) => i.status === "pending_approval")
+        );
+      }
+      if (openSections["client-planning"]) {
+        pushItems(
+          awaitingBucket.items.filter((i) => i.status === "pending_planning")
+        );
+      }
+      if (orderedIds.length === 0) {
+        pushItems(awaitingBucket.items);
+      }
+    } else {
+      if (openSections["analyst-orphans"]) pushItems(orphanBucket.items);
+      if (openSections["analyst-changes"]) pushItems(changesBucket.items);
+      if (openSections["analyst-overdue"]) pushItems(overdueBucket.items);
+      if (orderedIds.length === 0) {
+        pushItems(orphanBucket.items);
+        pushItems(changesBucket.items);
+        pushItems(overdueBucket.items);
+      }
+    }
+    onVisibleIdsChange(orderedIds);
+  }, [
+    isAnalyst,
+    openSections,
+    awaitingBucket.items,
+    orphanBucket.items,
+    changesBucket.items,
+    overdueBucket.items,
+    onVisibleIdsChange,
+  ]);
+
+  const syncSectionUrlFromMap = (nextMap: Record<string, boolean>) => {
+    if (!onChangeSection) {
+      return;
+    }
+    const openKeys = availableSectionIds.filter((id) => Boolean(nextMap[id]));
+    if (openKeys.length === 0) {
+      onChangeSection(null);
+      return;
+    }
+    if (availableSectionIds.length > 1 && openKeys.length === availableSectionIds.length) {
+      onChangeSection("all");
+      return;
+    }
+    const firstKey = SECTION_ID_TO_URL_KEY[openKeys[0]];
+    onChangeSection(firstKey || null);
+  };
+
   const toggleSection = (key: string) => {
-    setOpenSections((prev) => ({ ...prev, [key]: !prev[key] }));
+    const nextState = { ...openSections, [key]: !openSections[key] };
+    setOpenSections(nextState);
+    syncSectionUrlFromMap(nextState);
   };
 
   const loadQueues = useCallback(async () => {
@@ -327,6 +466,7 @@ export function ActionInboxView({
                   nextState[key] = !allExpanded;
                 }
                 setOpenSections(nextState);
+                syncSectionUrlFromMap(nextState);
               }}
               className="font-medium text-[#1649FF] hover:underline"
             >
@@ -564,6 +704,7 @@ export function ActionInboxView({
                 nextState[key] = !allAnalystExpanded;
               }
               setOpenSections(nextState);
+              syncSectionUrlFromMap(nextState);
             }}
             className="font-medium text-[#1649FF] hover:underline"
           >

@@ -1,14 +1,16 @@
 "use client";
 
-import React, { useEffect, useMemo, useState } from "react";
-import { useRouter } from "next/navigation";
+import React, { Suspense, useEffect, useMemo, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import { AlertCircle, ArrowRight, Search } from "lucide-react";
 import { ConversionLogo } from "@/components/ConversionLogo";
 import { useAuth } from "@/lib/auth-context";
 import type { DemoUserItem } from "@/lib/types";
+import { sanitizeInternalPath } from "@/lib/url-state";
 
-export default function LoginPage() {
+function LoginScreen() {
   const router = useRouter();
+  const searchParams = useSearchParams();
   const {
     user,
     isHydrated,
@@ -16,6 +18,12 @@ export default function LoginPage() {
     loginWithCredentials,
     loginAsDemoUser,
   } = useAuth();
+
+  const rawNextParam = searchParams.get("next");
+  const previewReturnPath = useMemo(
+    () => sanitizeInternalPath(rawNextParam),
+    [rawNextParam]
+  );
 
   const [email, setEmail] = useState("analista@conversion.com.br");
   const [password, setPassword] = useState("conversion123");
@@ -27,9 +35,9 @@ export default function LoginPage() {
 
   useEffect(() => {
     if (isHydrated && user) {
-      router.replace("/");
+      router.replace(sanitizeInternalPath(rawNextParam, user));
     }
-  }, [isHydrated, user, router]);
+  }, [isHydrated, user, rawNextParam, router]);
 
   const handleFormSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -41,7 +49,7 @@ export default function LoginPage() {
       setErrorMessage(result.error || "Não foi possível autenticar.");
       return;
     }
-    router.replace("/");
+    router.replace(sanitizeInternalPath(rawNextParam, result.user));
   };
 
   const handleQuickDemo = async (demo: DemoUserItem) => {
@@ -55,7 +63,7 @@ export default function LoginPage() {
       );
       return;
     }
-    router.replace("/");
+    router.replace(sanitizeInternalPath(rawNextParam, result.user));
   };
 
   const analystDemos = useMemo(
@@ -136,6 +144,13 @@ export default function LoginPage() {
               abaixo.
             </p>
           </div>
+
+          {previewReturnPath !== "/" && (
+            <div className="rounded-[8px] border border-[#CDD9FF] bg-[#EEF2FF]/70 px-3.5 py-2.5 text-xs text-[#23292E]">
+              Após entrar, você será redirecionado automaticamente para a tela
+              solicitada.
+            </div>
+          )}
 
           {errorMessage && (
             <div className="flex items-start gap-2 rounded-[8px] border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800">
@@ -290,5 +305,19 @@ export default function LoginPage() {
         </div>
       </main>
     </div>
+  );
+}
+
+export default function LoginPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="flex min-h-screen items-center justify-center bg-white">
+          <div className="h-6 w-6 animate-spin rounded-full border-2 border-[#E5E8EC] border-t-[#1649FF]" />
+        </div>
+      }
+    >
+      <LoginScreen />
+    </Suspense>
   );
 }

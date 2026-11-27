@@ -149,7 +149,6 @@ export function CommandPalette({
         hint: "Visualização",
         icon: Table2,
         run: () => {
-          onNavigateView("deliveries");
           onChangeLayoutMode("table");
           onClose();
         },
@@ -160,7 +159,6 @@ export function CommandPalette({
         hint: "Visualização",
         icon: Kanban,
         run: () => {
-          onNavigateView("deliveries");
           onChangeLayoutMode("board");
           onClose();
         },
@@ -171,7 +169,6 @@ export function CommandPalette({
         hint: "Filtro rápido",
         icon: AlertTriangle,
         run: () => {
-          onNavigateView("deliveries");
           onApplyQuickFilter("overdue");
           onClose();
         },

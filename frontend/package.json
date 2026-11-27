@@ -6,7 +6,8 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start -p 3000",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "rm -rf .next/test-dist && tsc src/lib/__tests__/url-state.test.ts --module commonjs --moduleResolution node --target ES2022 --esModuleInterop --skipLibCheck --outDir .next/test-dist && node --test .next/test-dist/__tests__/url-state.test.js"
   },
   "dependencies": {
     "lucide-react": "^0.511.0",

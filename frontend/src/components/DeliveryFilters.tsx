@@ -9,24 +9,18 @@ import {
   SlidersHorizontal,
   Table2,
   UserCheck,
+  X,
 } from "lucide-react";
+import { formatYearMonthPtBr, QUALITY_FLAG_METADATA } from "@/lib/labels";
 import type {
   DeliveriesLayoutMode,
   MetadataResponse,
-  QuickFilterKey,
   TableColumnKey,
   UserRole,
 } from "@/lib/types";
+import { hasActiveScopeFilters, type FilterValues } from "@/lib/url-state";
 
-export interface FilterValues {
-  search: string;
-  clientId: string;
-  squadId: string;
-  assigneeId: string;
-  deliveryType: string;
-  status: string;
-  quickFilter: QuickFilterKey;
-}
+export type { FilterValues };
 
 interface DeliveryFiltersProps {
   role: UserRole;
@@ -73,17 +67,66 @@ export function DeliveryFilters({
   const isMineActive =
     isAnalyst &&
     currentAssigneeId !== null &&
-    values.assigneeId === String(currentAssigneeId);
+    (values.assigneeId === "me" ||
+      values.assigneeId === String(currentAssigneeId));
 
-  const hasActiveFilters = Boolean(
-    values.search.trim() ||
-      values.clientId ||
-      values.squadId ||
-      values.assigneeId ||
-      values.deliveryType ||
-      values.status ||
-      values.quickFilter !== "all"
-  );
+  const resolvedSelectAssigneeValue =
+    values.assigneeId === "me" && currentAssigneeId !== null
+      ? String(currentAssigneeId)
+      : values.assigneeId === "me"
+        ? ""
+        : values.assigneeId;
+
+  const hasActiveFilters = hasActiveScopeFilters(values);
+
+  const contextualChips: Array<{
+    id: string;
+    label: string;
+    tone: "brand" | "warning";
+    onClear: () => void;
+  }> = [];
+
+  if (values.requestedMonth) {
+    contextualChips.push({
+      id: "month",
+      label: `Solicitadas em ${formatYearMonthPtBr(values.requestedMonth)}`,
+      tone: "brand",
+      onClear: () => onChange({ requestedMonth: "" }),
+    });
+  }
+
+  if (values.quickFilter === "open") {
+    contextualChips.push({
+      id: "open",
+      label: "Somente entregas em aberto",
+      tone: "brand",
+      onClear: () => onChange({ quickFilter: "all" }),
+    });
+  } else if (values.quickFilter === "delivered_on_time") {
+    contextualChips.push({
+      id: "delivered_on_time",
+      label: "Aprovadas dentro do prazo",
+      tone: "brand",
+      onClear: () => onChange({ quickFilter: "all" }),
+    });
+  } else if (values.quickFilter === "has_quality_flags" && isAnalyst) {
+    contextualChips.push({
+      id: "has_quality_flags",
+      label: "Com ressalvas de saneamento na origem",
+      tone: "warning",
+      onClear: () => onChange({ quickFilter: "all" }),
+    });
+  }
+
+  if (values.qualityFlag && isAnalyst) {
+    const flagMeta = QUALITY_FLAG_METADATA[values.qualityFlag];
+    contextualChips.push({
+      id: "quality_flag",
+      label: `Ressalva: ${flagMeta?.label || values.qualityFlag}`,
+      tone: "warning",
+      onClear: () => onChange({ qualityFlag: "" }),
+    });
+  }
 
   return (
     <div className="space-y-2.5">
@@ -110,7 +153,7 @@ export function DeliveryFilters({
               type="button"
               onClick={() =>
                 onChange({
-                  assigneeId: isMineActive ? "" : String(currentAssigneeId),
+                  assigneeId: isMineActive ? "" : "me",
                 })
               }
               className={`pressable inline-flex h-8.5 items-center gap-1.5 rounded-[8px] border px-2.5 text-xs font-medium ${
@@ -153,13 +196,14 @@ export function DeliveryFilters({
                   {squad.name}
                 </option>
               ))}
+              <option value="none">Sem squad</option>
             </select>
           )}
 
           {isAnalyst && (
             <select
               aria-label="Filtrar por responsável"
-              value={values.assigneeId}
+              value={resolvedSelectAssigneeValue}
               onChange={(e) => onChange({ assigneeId: e.target.value })}
               className="h-8.5 max-w-[170px] rounded-[8px] border border-[#E5E8EC] bg-white px-2.5 text-xs text-[#404555] focus:border-[#1649FF] focus:outline-none"
             >
@@ -292,19 +336,28 @@ export function DeliveryFilters({
         </div>
       </div>
 
-      {values.quickFilter === "has_quality_flags" && isAnalyst && (
-        <div className="flex items-center justify-between rounded-[8px] border border-amber-200 bg-amber-50/70 px-3 py-1.5 text-xs text-amber-900">
-          <span>
-            Exibindo apenas registros com anotações de saneamento da planilha
-            histórica.
-          </span>
-          <button
-            type="button"
-            onClick={() => onChange({ quickFilter: "all" })}
-            className="font-medium underline"
-          >
-            Ver todas
-          </button>
+      {contextualChips.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2">
+          {contextualChips.map((chip) => (
+            <span
+              key={chip.id}
+              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium ${
+                chip.tone === "warning"
+                  ? "border-amber-200 bg-amber-50/80 text-amber-900"
+                  : "border-[#CDD9FF] bg-[#EEF2FF] text-[#1649FF]"
+              }`}
+            >
+              <span>{chip.label}</span>
+              <button
+                type="button"
+                onClick={chip.onClear}
+                aria-label={`Remover filtro ${chip.label}`}
+                className="rounded-full p-0.5 hover:bg-black/10"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </span>
+          ))}
         </div>
       )}
     </div>

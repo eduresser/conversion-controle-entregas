@@ -2,14 +2,22 @@
 
 import React, { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { AlertCircle, Plus, RefreshCw, Search } from "lucide-react";
+import {
+  AlertCircle,
+  ArrowLeft,
+  Info,
+  Plus,
+  RefreshCw,
+  Search,
+  X,
+} from "lucide-react";
 import { ActionInboxView } from "@/components/ActionInboxView";
 import { AppShell } from "@/components/AppShell";
 import { CommandPalette } from "@/components/CommandPalette";
 import { DeliveryDrawer } from "@/components/DeliveryDrawer";
 import { DeliveryFilters, type FilterValues } from "@/components/DeliveryFilters";
 import { DeliveryTable } from "@/components/DeliveryTable";
-import { InsightsView } from "@/components/InsightsView";
+import { InsightsView, type InsightJumpTarget } from "@/components/InsightsView";
 import { KanbanBoard } from "@/components/KanbanBoard";
 import { KpiCards } from "@/components/KpiCards";
 import { NewDeliveryModal } from "@/components/NewDeliveryModal";
@@ -19,23 +27,22 @@ import type {
   DashboardSummaryResponse,
   DeliveriesLayoutMode,
   DeliverySortBy,
+  InboxSectionKey,
   MetadataResponse,
   PaginatedDeliveriesResponse,
   QuickFilterKey,
-  SortDirection,
   TableColumnKey,
   WorkspaceView,
 } from "@/lib/types";
-
-const INITIAL_FILTERS: FilterValues = {
-  search: "",
-  clientId: "",
-  squadId: "",
-  assigneeId: "",
-  deliveryType: "",
-  status: "",
-  quickFilter: "all",
-};
+import {
+  INITIAL_FILTERS,
+  buildLoginRedirectUrl,
+  formatRefDateForUrl,
+  parseWorkspaceUrlState,
+  resolveAssigneeFilterId,
+  serializeWorkspaceUrl,
+  type WorkspaceUrlState,
+} from "@/lib/url-state";
 
 const DEFAULT_ANALYST_COLUMNS: TableColumnKey[] = [
   "client",
@@ -55,32 +62,30 @@ const DEFAULT_CLIENT_COLUMNS: TableColumnKey[] = [
 
 const COLUMNS_STORAGE_PREFIX = "conversion_visible_cols_";
 
-function parseViewParam(raw: string | null): WorkspaceView {
-  if (raw === "inbox" || raw === "insights") {
-    return raw;
-  }
-  return "deliveries";
-}
-
 function WorkspaceScreen() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const { user, token, isHydrated, referenceDate, logout } = useAuth();
+  const {
+    user,
+    token,
+    isHydrated,
+    referenceDate,
+    referenceMode,
+    logout,
+    applyReferenceParam,
+  } = useAuth();
 
-  const [activeView, setActiveView] = useState<WorkspaceView>(() =>
-    parseViewParam(searchParams.get("view"))
+  const urlState = useMemo(
+    () => parseWorkspaceUrlState(searchParams, user),
+    [searchParams, user]
   );
-  const [layoutMode, setLayoutMode] = useState<DeliveriesLayoutMode>("table");
-  const [filters, setFilters] = useState<FilterValues>(INITIAL_FILTERS);
-  const [debouncedSearch, setDebouncedSearch] = useState("");
 
-  const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(25);
-  const [sortBy, setSortBy] = useState<DeliverySortBy>("priority");
-  const [sortDir, setSortDir] = useState<SortDirection>("asc");
+  const [searchInput, setSearchInput] = useState(urlState.filters.search);
   const [visibleColumns, setVisibleColumns] = useState<TableColumnKey[]>(
     DEFAULT_ANALYST_COLUMNS
   );
+  const [inboxVisibleIds, setInboxVisibleIds] = useState<number[]>([]);
+  const [infoBanner, setInfoBanner] = useState<string | null>(null);
 
   const [metadata, setMetadata] = useState<MetadataResponse | null>(null);
   const [summary, setSummary] = useState<DashboardSummaryResponse | null>(null);
@@ -91,20 +96,72 @@ function WorkspaceScreen() {
   const [loadingList, setLoadingList] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  const [drawerDeliveryId, setDrawerDeliveryId] = useState<number | null>(null);
   const [commandOpen, setCommandOpen] = useState(false);
   const [newModalOpen, setNewModalOpen] = useState(false);
   const [refreshTick, setRefreshTick] = useState(0);
 
-  useEffect(() => {
-    setActiveView(parseViewParam(searchParams.get("view")));
+  const currentPathWithSearch = useMemo(() => {
+    const qs = searchParams.toString();
+    return qs ? `/?${qs}` : "/";
   }, [searchParams]);
+
+  const navigateUrlState = useCallback(
+    (
+      updater: (current: WorkspaceUrlState) => WorkspaceUrlState,
+      historyMode: "push" | "replace" = "replace"
+    ) => {
+      const baseRefParam =
+        urlState.refDateParam ??
+        formatRefDateForUrl(referenceMode, referenceDate);
+      const nextState = updater({
+        ...urlState,
+        refDateParam: baseRefParam,
+        notice: null,
+      });
+      const nextUrl = serializeWorkspaceUrl(nextState);
+      if (nextUrl === currentPathWithSearch) {
+        return;
+      }
+      if (historyMode === "push") {
+        router.push(nextUrl, { scroll: false });
+      } else {
+        router.replace(nextUrl, { scroll: false });
+      }
+    },
+    [urlState, referenceMode, referenceDate, currentPathWithSearch, router]
+  );
+
+  useEffect(() => {
+    applyReferenceParam(urlState.refDateParam);
+  }, [urlState.refDateParam, applyReferenceParam]);
+
+  useEffect(() => {
+    setSearchInput(urlState.filters.search);
+  }, [urlState.filters.search]);
 
   useEffect(() => {
     if (isHydrated && (!user || !token)) {
-      router.replace("/login");
+      router.replace(buildLoginRedirectUrl(currentPathWithSearch));
     }
-  }, [isHydrated, user, token, router]);
+  }, [isHydrated, user, token, currentPathWithSearch, router]);
+
+  useEffect(() => {
+    if (!isHydrated || !user || !token) {
+      return;
+    }
+    if (urlState.notice === "restricted_delivery") {
+      setInfoBanner(
+        "A entrega acessada no link não pertence à carteira atual. Exibindo suas entregas disponíveis."
+      );
+      const cleanState: WorkspaceUrlState = { ...urlState, notice: null };
+      router.replace(serializeWorkspaceUrl(cleanState), { scroll: false });
+      return;
+    }
+    const canonicalUrl = serializeWorkspaceUrl(urlState);
+    if (canonicalUrl !== currentPathWithSearch) {
+      router.replace(canonicalUrl, { scroll: false });
+    }
+  }, [isHydrated, user, token, urlState, currentPathWithSearch, router]);
 
   useEffect(() => {
     if (!user) {
@@ -132,17 +189,21 @@ function WorkspaceScreen() {
   }, [user]);
 
   useEffect(() => {
-    setFilters(INITIAL_FILTERS);
-    setPage(1);
-    setDrawerDeliveryId(null);
-  }, [user?.id]);
-
-  useEffect(() => {
+    if (searchInput === urlState.filters.search) {
+      return;
+    }
     const timer = window.setTimeout(() => {
-      setDebouncedSearch(filters.search);
-    }, 200);
+      navigateUrlState(
+        (curr) => ({
+          ...curr,
+          filters: { ...curr.filters, search: searchInput },
+          page: 1,
+        }),
+        "replace"
+      );
+    }, 240);
     return () => window.clearTimeout(timer);
-  }, [filters.search]);
+  }, [searchInput, urlState.filters.search, navigateUrlState]);
 
   useEffect(() => {
     const handleGlobalShortcut = (event: KeyboardEvent) => {
@@ -165,7 +226,7 @@ function WorkspaceScreen() {
       if (!res.ok) {
         if (res.status === 401) {
           logout();
-          router.replace("/login");
+          router.replace(buildLoginRedirectUrl(currentPathWithSearch));
         }
         return;
       }
@@ -174,7 +235,21 @@ function WorkspaceScreen() {
     return () => {
       active = false;
     };
-  }, [token, user, logout, router]);
+  }, [token, user, logout, router, currentPathWithSearch]);
+
+  const resolvedAssigneeId = useMemo(
+    () => resolveAssigneeFilterId(urlState.filters.assigneeId, user),
+    [urlState.filters.assigneeId, user]
+  );
+
+  const isUnassignedSquadFilter =
+    user?.role === "analyst" && urlState.filters.squadId === "none";
+  const numericSquadFilter =
+    user?.role === "analyst" &&
+    urlState.filters.squadId &&
+    urlState.filters.squadId !== "none"
+      ? Number(urlState.filters.squadId)
+      : undefined;
 
   useEffect(() => {
     if (!token || !user) {
@@ -183,24 +258,38 @@ function WorkspaceScreen() {
     let active = true;
     setLoadingSummary(true);
 
+    const applyScopeToSummary = urlState.view !== "inbox";
+
     void api
       .getDashboardSummary(token, {
         reference_date: referenceDate,
         client_id:
-          user.role === "analyst" && filters.clientId
-            ? Number(filters.clientId)
+          applyScopeToSummary &&
+          user.role === "analyst" &&
+          urlState.filters.clientId
+            ? Number(urlState.filters.clientId)
             : undefined,
-        squad_id:
-          user.role === "analyst" && filters.squadId
-            ? Number(filters.squadId)
+        squad_id: applyScopeToSummary ? numericSquadFilter : undefined,
+        unassigned_squad_only: applyScopeToSummary
+          ? isUnassignedSquadFilter
+          : undefined,
+        assignee_id: applyScopeToSummary ? resolvedAssigneeId : undefined,
+        delivery_type: applyScopeToSummary
+          ? urlState.filters.deliveryType || undefined
+          : undefined,
+        status: applyScopeToSummary
+          ? urlState.filters.status || undefined
+          : undefined,
+        requested_month: applyScopeToSummary
+          ? urlState.filters.requestedMonth || undefined
+          : undefined,
+        quality_flag:
+          applyScopeToSummary && user.role === "analyst"
+            ? urlState.filters.qualityFlag || undefined
             : undefined,
-        assignee_id:
-          user.role === "analyst" && filters.assigneeId
-            ? Number(filters.assigneeId)
-            : undefined,
-        delivery_type: filters.deliveryType || undefined,
-        status: filters.status || undefined,
-        search: debouncedSearch || undefined,
+        search: applyScopeToSummary
+          ? urlState.filters.search.trim() || undefined
+          : undefined,
       })
       .then((res) => {
         if (!active) return;
@@ -208,7 +297,7 @@ function WorkspaceScreen() {
         if (!res.ok) {
           if (res.status === 401) {
             logout();
-            router.replace("/login");
+            router.replace(buildLoginRedirectUrl(currentPathWithSearch));
             return;
           }
           setErrorMessage(res.error);
@@ -224,55 +313,64 @@ function WorkspaceScreen() {
     token,
     user,
     referenceDate,
-    filters.clientId,
-    filters.squadId,
-    filters.assigneeId,
-    filters.deliveryType,
-    filters.status,
-    debouncedSearch,
+    urlState.view,
+    urlState.filters.clientId,
+    numericSquadFilter,
+    isUnassignedSquadFilter,
+    resolvedAssigneeId,
+    urlState.filters.deliveryType,
+    urlState.filters.status,
+    urlState.filters.requestedMonth,
+    urlState.filters.qualityFlag,
+    urlState.filters.search,
     refreshTick,
     logout,
     router,
+    currentPathWithSearch,
   ]);
 
   useEffect(() => {
-    if (!token || !user || activeView !== "deliveries") {
+    if (!token || !user || urlState.view !== "deliveries") {
       return;
     }
     let active = true;
     setLoadingList(true);
     setErrorMessage(null);
 
-    const effectivePageSize = layoutMode === "board" ? 150 : pageSize;
-    const effectivePage = layoutMode === "board" ? 1 : page;
+    const effectivePageSize =
+      urlState.layout === "board" ? 150 : urlState.pageSize;
+    const effectivePage = urlState.layout === "board" ? 1 : urlState.page;
+    const qf = urlState.filters.quickFilter;
 
     void api
       .listDeliveries(token, {
         page: effectivePage,
         page_size: effectivePageSize,
-        search: debouncedSearch || undefined,
+        search: urlState.filters.search.trim() || undefined,
         client_id:
-          user.role === "analyst" && filters.clientId
-            ? Number(filters.clientId)
+          user.role === "analyst" && urlState.filters.clientId
+            ? Number(urlState.filters.clientId)
             : undefined,
-        squad_id:
-          user.role === "analyst" && filters.squadId
-            ? Number(filters.squadId)
+        squad_id: numericSquadFilter,
+        unassigned_squad_only: isUnassignedSquadFilter,
+        assignee_id: resolvedAssigneeId,
+        delivery_type: urlState.filters.deliveryType || undefined,
+        status: urlState.filters.status || undefined,
+        requested_month: urlState.filters.requestedMonth || undefined,
+        open_only: qf === "open",
+        overdue_only: qf === "overdue",
+        on_track_only: qf === "on_track",
+        delivered_late_only: qf === "delivered_late",
+        delivered_on_time_only: qf === "delivered_on_time",
+        awaiting_client_only: qf === "awaiting_client",
+        needs_reassignment_only: qf === "needs_reassignment",
+        has_quality_flags: qf === "has_quality_flags",
+        quality_flag:
+          user.role === "analyst"
+            ? urlState.filters.qualityFlag || undefined
             : undefined,
-        assignee_id:
-          user.role === "analyst" && filters.assigneeId
-            ? Number(filters.assigneeId)
-            : undefined,
-        delivery_type: filters.deliveryType || undefined,
-        status: filters.status || undefined,
-        overdue_only: filters.quickFilter === "overdue",
-        on_track_only: filters.quickFilter === "on_track",
-        delivered_late_only: filters.quickFilter === "delivered_late",
-        awaiting_client_only: filters.quickFilter === "awaiting_client",
-        needs_reassignment_only: filters.quickFilter === "needs_reassignment",
-        has_quality_flags: filters.quickFilter === "has_quality_flags",
-        sort_by: sortBy,
-        sort_dir: sortDir,
+        sort_by: urlState.sortBy,
+        sort_dir: urlState.sortDir,
         reference_date: referenceDate,
       })
       .then((res) => {
@@ -281,13 +379,23 @@ function WorkspaceScreen() {
         if (!res.ok) {
           if (res.status === 401) {
             logout();
-            router.replace("/login");
+            router.replace(buildLoginRedirectUrl(currentPathWithSearch));
             return;
           }
           setErrorMessage(res.error);
           return;
         }
         setDeliveriesPage(res.data);
+        if (
+          urlState.layout === "table" &&
+          res.data.total_pages > 0 &&
+          urlState.page > res.data.total_pages
+        ) {
+          navigateUrlState(
+            (curr) => ({ ...curr, page: res.data.total_pages }),
+            "replace"
+          );
+        }
       });
 
     return () => {
@@ -296,56 +404,139 @@ function WorkspaceScreen() {
   }, [
     token,
     user,
-    activeView,
-    layoutMode,
-    page,
-    pageSize,
-    debouncedSearch,
-    filters.clientId,
-    filters.squadId,
-    filters.assigneeId,
-    filters.deliveryType,
-    filters.status,
-    filters.quickFilter,
-    sortBy,
-    sortDir,
+    urlState.view,
+    urlState.layout,
+    urlState.page,
+    urlState.pageSize,
+    urlState.filters.search,
+    urlState.filters.clientId,
+    numericSquadFilter,
+    isUnassignedSquadFilter,
+    resolvedAssigneeId,
+    urlState.filters.deliveryType,
+    urlState.filters.status,
+    urlState.filters.requestedMonth,
+    urlState.filters.qualityFlag,
+    urlState.filters.quickFilter,
+    urlState.sortBy,
+    urlState.sortDir,
     referenceDate,
     refreshTick,
     logout,
     router,
+    currentPathWithSearch,
+    navigateUrlState,
   ]);
 
   const handleSelectView = useCallback(
     (nextView: WorkspaceView) => {
-      setActiveView(nextView);
-      const url = nextView === "deliveries" ? "/" : `/?view=${nextView}`;
-      window.history.replaceState(null, "", url);
+      navigateUrlState(
+        (curr) => ({
+          ...curr,
+          view: nextView,
+          deliveryId: null,
+          fromView: null,
+        }),
+        "push"
+      );
     },
-    []
+    [navigateUrlState]
   );
 
-  const handleFilterChange = useCallback((patch: Partial<FilterValues>) => {
-    setFilters((prev) => ({ ...prev, ...patch }));
-    setPage(1);
-  }, []);
+  const handleFilterChange = useCallback(
+    (patch: Partial<FilterValues>) => {
+      if (patch.search !== undefined) {
+        setSearchInput(patch.search);
+        const restPatch = { ...patch };
+        delete restPatch.search;
+        if (Object.keys(restPatch).length === 0) {
+          return;
+        }
+        navigateUrlState(
+          (curr) => ({
+            ...curr,
+            filters: { ...curr.filters, ...restPatch, search: patch.search! },
+            page: 1,
+          }),
+          "replace"
+        );
+        return;
+      }
 
-  const handleQuickFilterSelect = useCallback((qf: QuickFilterKey) => {
-    setFilters((prev) => ({
-      ...prev,
-      quickFilter: qf,
-      status: qf !== "all" ? "" : prev.status,
-    }));
-    setPage(1);
-  }, []);
+      navigateUrlState(
+        (curr) => ({
+          ...curr,
+          filters: { ...curr.filters, ...patch },
+          page: 1,
+        }),
+        "replace"
+      );
+    },
+    [navigateUrlState]
+  );
 
-  const handleStatusFromPulse = useCallback((nextStatus: string) => {
-    setFilters((prev) => ({
-      ...prev,
-      quickFilter: "all",
-      status: nextStatus,
-    }));
-    setPage(1);
-  }, []);
+  const handleResetFilters = useCallback(() => {
+    setSearchInput("");
+    navigateUrlState(
+      (curr) => ({
+        ...curr,
+        filters: INITIAL_FILTERS,
+        page: 1,
+        fromView: null,
+      }),
+      "replace"
+    );
+  }, [navigateUrlState]);
+
+  const handleQuickFilterSelect = useCallback(
+    (qf: QuickFilterKey) => {
+      navigateUrlState(
+        (curr) => ({
+          ...curr,
+          filters: {
+            ...curr.filters,
+            quickFilter: qf,
+            status: qf !== "all" ? "" : curr.filters.status,
+          },
+          page: 1,
+        }),
+        "replace"
+      );
+    },
+    [navigateUrlState]
+  );
+
+  const handleStatusFromPulse = useCallback(
+    (nextStatus: string) => {
+      navigateUrlState(
+        (curr) => ({
+          ...curr,
+          filters: {
+            ...curr.filters,
+            quickFilter: "all",
+            status: nextStatus,
+          },
+          page: 1,
+        }),
+        "replace"
+      );
+    },
+    [navigateUrlState]
+  );
+
+  const handleChangeLayoutMode = useCallback(
+    (mode: DeliveriesLayoutMode) => {
+      navigateUrlState(
+        (curr) => ({
+          ...curr,
+          layout: mode,
+          page: 1,
+        }),
+        "replace"
+      );
+    },
+    [navigateUrlState]
+  );
 
   const handleToggleColumn = useCallback(
     (col: TableColumnKey) => {
@@ -370,26 +561,108 @@ function WorkspaceScreen() {
 
   const handleChangeSort = useCallback(
     (field: DeliverySortBy) => {
-      if (field === "priority") {
-        setSortBy("priority");
-        setSortDir("asc");
-        setPage(1);
-        return;
-      }
-      if (sortBy === field) {
-        setSortDir((prev) => (prev === "asc" ? "desc" : "asc"));
-      } else {
-        setSortBy(field);
-        setSortDir("asc");
-      }
-      setPage(1);
+      navigateUrlState((curr) => {
+        if (field === "priority") {
+          return { ...curr, sortBy: "priority", sortDir: "asc", page: 1 };
+        }
+        if (curr.sortBy === field) {
+          return {
+            ...curr,
+            sortDir: curr.sortDir === "asc" ? "desc" : "asc",
+            page: 1,
+          };
+        }
+        return { ...curr, sortBy: field, sortDir: "asc", page: 1 };
+      }, "replace");
     },
-    [sortBy]
+    [navigateUrlState]
   );
 
-  const orderedVisibleIds = useMemo(
-    () => (deliveriesPage?.items || []).map((item) => item.id),
-    [deliveriesPage]
+  const handleOpenDeliveryDrawer = useCallback(
+    (id: number) => {
+      const wasClosed = urlState.deliveryId === null;
+      navigateUrlState(
+        (curr) => ({ ...curr, deliveryId: id }),
+        wasClosed ? "push" : "replace"
+      );
+    },
+    [urlState.deliveryId, navigateUrlState]
+  );
+
+  const handleCloseDeliveryDrawer = useCallback(() => {
+    navigateUrlState((curr) => ({ ...curr, deliveryId: null }), "replace");
+  }, [navigateUrlState]);
+
+  const handleUnavailableDrawerDelivery = useCallback(
+    (reason: "restricted" | "missing") => {
+      setInfoBanner(
+        reason === "restricted"
+          ? "A entrega acessada no link não pertence à carteira atual. Exibindo suas entregas disponíveis."
+          : "A entrega solicitada não foi encontrada."
+      );
+      navigateUrlState((curr) => ({ ...curr, deliveryId: null }), "replace");
+    },
+    [navigateUrlState]
+  );
+
+  const handleInboxSectionChange = useCallback(
+    (section: InboxSectionKey | null) => {
+      navigateUrlState(
+        (curr) => ({ ...curr, inboxSection: section }),
+        "replace"
+      );
+    },
+    [navigateUrlState]
+  );
+
+  const handleJumpFromInsights = useCallback(
+    (target: InsightJumpTarget) => {
+      navigateUrlState(
+        (curr) => ({
+          ...curr,
+          view: "deliveries",
+          fromView: "insights",
+          page: 1,
+          deliveryId: null,
+          sortBy: target.sortBy ?? "priority",
+          sortDir: target.sortDir ?? "asc",
+          filters: {
+            ...curr.filters,
+            ...target.filters,
+            quickFilter: target.filters.quickFilter ?? "all",
+          },
+        }),
+        "push"
+      );
+    },
+    [navigateUrlState]
+  );
+
+  const orderedVisibleIds = useMemo(() => {
+    if (urlState.view === "inbox") {
+      return inboxVisibleIds;
+    }
+    return (deliveriesPage?.items || []).map((item) => item.id);
+  }, [urlState.view, inboxVisibleIds, deliveriesPage]);
+
+  const returnHrefWithoutDrawer = useMemo(
+    () =>
+      serializeWorkspaceUrl({
+        ...urlState,
+        deliveryId: null,
+        notice: null,
+        refDateParam:
+          urlState.refDateParam ??
+          formatRefDateForUrl(referenceMode, referenceDate),
+      }),
+    [urlState, referenceMode, referenceDate]
+  );
+
+  const effectiveRefDateParam = useMemo(
+    () =>
+      urlState.refDateParam ??
+      formatRefDateForUrl(referenceMode, referenceDate),
+    [urlState.refDateParam, referenceMode, referenceDate]
   );
 
   if (!isHydrated || !user || !token) {
@@ -401,6 +674,7 @@ function WorkspaceScreen() {
   }
 
   const isAnalyst = user.role === "analyst";
+  const activeView = urlState.view;
 
   const actionCount = summary
     ? isAnalyst
@@ -434,6 +708,11 @@ function WorkspaceScreen() {
           ? "Acompanhamento unificado de prazos, aprovações e alocação dos clientes da Conversion."
           : "Acompanhe cada etapa das suas entregas de SEO e aprove pautas e arquivos em um só lugar.";
 
+  const filtersWithLiveSearch: FilterValues = {
+    ...urlState.filters,
+    search: searchInput,
+  };
+
   return (
     <AppShell
       activeView={activeView}
@@ -447,6 +726,30 @@ function WorkspaceScreen() {
       <main className="mx-auto w-full max-w-[1380px] space-y-5 px-4 py-6 sm:px-6 lg:px-8">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
+            {activeView === "deliveries" && urlState.fromView === "insights" && (
+              <button
+                type="button"
+                onClick={() =>
+                  navigateUrlState(
+                    (curr) => ({
+                      ...curr,
+                      view: "insights",
+                      fromView: null,
+                      deliveryId: null,
+                    }),
+                    "push"
+                  )
+                }
+                className="mb-1.5 inline-flex items-center gap-1 text-xs font-medium text-[#1649FF] hover:underline"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" />
+                <span>
+                  {isAnalyst
+                    ? "Voltar para Indicadores & BI"
+                    : "Voltar para Resumo da Conta"}
+                </span>
+              </button>
+            )}
             <h1 className="font-display text-xl font-semibold text-[#23292E] sm:text-2xl">
               {pageHeading}
             </h1>
@@ -491,6 +794,23 @@ function WorkspaceScreen() {
           </div>
         </div>
 
+        {infoBanner && (
+          <div className="flex items-center justify-between gap-3 rounded-[8px] border border-[#CDD9FF] bg-[#EEF2FF]/75 px-4 py-2.5 text-xs text-[#23292E]">
+            <div className="flex items-center gap-2">
+              <Info className="h-4 w-4 shrink-0 text-[#1649FF]" />
+              <span>{infoBanner}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setInfoBanner(null)}
+              aria-label="Fechar aviso"
+              className="rounded p-1 text-[#687082] hover:bg-white/60 hover:text-[#23292E]"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+
         {errorMessage && (
           <div className="flex items-start gap-2 rounded-[8px] border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800">
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#DC2626]" />
@@ -504,8 +824,8 @@ function WorkspaceScreen() {
               role={user.role}
               summary={summary}
               loading={loadingSummary}
-              activeQuickFilter={filters.quickFilter}
-              activeStatusFilter={filters.status}
+              activeQuickFilter={urlState.filters.quickFilter}
+              activeStatusFilter={urlState.filters.status}
               onSelectQuickFilter={handleQuickFilterSelect}
               onSelectStatusFilter={handleStatusFromPulse}
             />
@@ -514,37 +834,43 @@ function WorkspaceScreen() {
               role={user.role}
               currentAssigneeId={user.assignee_id}
               metadata={metadata}
-              values={filters}
-              layoutMode={layoutMode}
+              values={filtersWithLiveSearch}
+              layoutMode={urlState.layout}
               visibleColumns={visibleColumns}
               onChange={handleFilterChange}
-              onReset={() => {
-                setFilters(INITIAL_FILTERS);
-                setPage(1);
-              }}
-              onChangeLayoutMode={setLayoutMode}
+              onReset={handleResetFilters}
+              onChangeLayoutMode={handleChangeLayoutMode}
               onToggleColumn={handleToggleColumn}
             />
 
-            {layoutMode === "table" ? (
+            {urlState.layout === "table" ? (
               <DeliveryTable
                 role={user.role}
                 token={token}
                 data={deliveriesPage}
                 loading={loadingList}
                 assignees={metadata?.assignees || []}
-                selectedDeliveryId={drawerDeliveryId}
+                selectedDeliveryId={urlState.deliveryId}
                 visibleColumns={visibleColumns}
-                sortBy={sortBy}
-                sortDir={sortDir}
-                pageSize={pageSize}
+                sortBy={urlState.sortBy}
+                sortDir={urlState.sortDir}
+                pageSize={urlState.pageSize}
                 onChangeSort={handleChangeSort}
-                onChangePage={(nextPage) => setPage(nextPage)}
+                onChangePage={(nextPage) =>
+                  navigateUrlState(
+                    (curr) => ({ ...curr, page: nextPage }),
+                    "replace"
+                  )
+                }
                 onChangePageSize={(nextSize) => {
-                  setPageSize(nextSize);
-                  setPage(1);
+                  const validSize: 25 | 50 | 100 =
+                    nextSize === 50 || nextSize === 100 ? nextSize : 25;
+                  navigateUrlState(
+                    (curr) => ({ ...curr, pageSize: validSize, page: 1 }),
+                    "replace"
+                  );
                 }}
-                onSelectDelivery={(id) => setDrawerDeliveryId(id)}
+                onSelectDelivery={handleOpenDeliveryDrawer}
                 onBulkUpdated={() => setRefreshTick((prev) => prev + 1)}
               />
             ) : (
@@ -552,8 +878,8 @@ function WorkspaceScreen() {
                 role={user.role}
                 items={deliveriesPage?.items || []}
                 loading={loadingList}
-                selectedDeliveryId={drawerDeliveryId}
-                onSelectDelivery={(id) => setDrawerDeliveryId(id)}
+                selectedDeliveryId={urlState.deliveryId}
+                onSelectDelivery={handleOpenDeliveryDrawer}
               />
             )}
           </>
@@ -565,9 +891,12 @@ function WorkspaceScreen() {
             token={token}
             referenceDate={referenceDate}
             assignees={metadata?.assignees || []}
-            selectedDeliveryId={drawerDeliveryId}
+            selectedDeliveryId={urlState.deliveryId}
+            activeSection={urlState.inboxSection}
             refreshTick={refreshTick}
-            onSelectDelivery={(id) => setDrawerDeliveryId(id)}
+            onSelectDelivery={handleOpenDeliveryDrawer}
+            onChangeSection={handleInboxSectionChange}
+            onVisibleIdsChange={setInboxVisibleIds}
             onMutated={() => setRefreshTick((prev) => prev + 1)}
           />
         )}
@@ -577,30 +906,28 @@ function WorkspaceScreen() {
             role={user.role}
             summary={summary}
             metadata={metadata}
+            activeFilters={filtersWithLiveSearch}
             loading={loadingSummary}
-            onJumpToFilter={(patch) => {
-              setFilters({
-                ...INITIAL_FILTERS,
-                ...patch,
-                quickFilter: patch.quickFilter || "all",
-              });
-              setPage(1);
-              handleSelectView("deliveries");
-            }}
+            onChangeScopeFilter={handleFilterChange}
+            onResetScopeFilters={handleResetFilters}
+            onJumpToDeliveries={handleJumpFromInsights}
           />
         )}
       </main>
 
       <DeliveryDrawer
-        deliveryId={drawerDeliveryId}
+        deliveryId={urlState.deliveryId}
         orderedIds={orderedVisibleIds}
         role={user.role}
         token={token}
         referenceDate={referenceDate}
+        refDateParam={effectiveRefDateParam}
+        returnHref={returnHrefWithoutDrawer}
         metadata={metadata}
-        onClose={() => setDrawerDeliveryId(null)}
-        onSelectDelivery={(id) => setDrawerDeliveryId(id)}
+        onClose={handleCloseDeliveryDrawer}
+        onSelectDelivery={handleOpenDeliveryDrawer}
         onDeliveryMutated={() => setRefreshTick((prev) => prev + 1)}
+        onUnavailableDelivery={handleUnavailableDrawerDelivery}
       />
 
       <CommandPalette
@@ -609,10 +936,34 @@ function WorkspaceScreen() {
         role={user.role}
         referenceDate={referenceDate}
         onClose={() => setCommandOpen(false)}
-        onSelectDelivery={(id) => setDrawerDeliveryId(id)}
+        onSelectDelivery={handleOpenDeliveryDrawer}
         onNavigateView={handleSelectView}
-        onChangeLayoutMode={setLayoutMode}
-        onApplyQuickFilter={handleQuickFilterSelect}
+        onChangeLayoutMode={(mode) =>
+          navigateUrlState(
+            (curr) => ({
+              ...curr,
+              view: "deliveries",
+              layout: mode,
+              page: 1,
+            }),
+            "push"
+          )
+        }
+        onApplyQuickFilter={(filter) =>
+          navigateUrlState(
+            (curr) => ({
+              ...curr,
+              view: "deliveries",
+              page: 1,
+              filters: {
+                ...curr.filters,
+                quickFilter: filter,
+                status: filter !== "all" ? "" : curr.filters.status,
+              },
+            }),
+            "push"
+          )
+        }
         onOpenNewDelivery={
           isAnalyst ? () => setNewModalOpen(true) : undefined
         }
@@ -628,7 +979,7 @@ function WorkspaceScreen() {
           onCreated={(created) => {
             setNewModalOpen(false);
             setRefreshTick((prev) => prev + 1);
-            setDrawerDeliveryId(created.id);
+            handleOpenDeliveryDrawer(created.id);
           }}
         />
       )}

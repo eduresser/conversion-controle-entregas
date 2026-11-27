@@ -1,32 +1,76 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { useParams, useRouter } from "next/navigation";
+import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { AlertCircle, ArrowLeft, RefreshCw } from "lucide-react";
 import { AppShell } from "@/components/AppShell";
 import { DeliveryInspectorContent } from "@/components/DeliveryInspectorContent";
 import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
 import type { DeliveryDetail, MetadataResponse } from "@/lib/types";
+import {
+  buildLoginRedirectUrl,
+  parseRefDateParam,
+  sanitizeInternalPath,
+} from "@/lib/url-state";
 
-export default function DeliveryDetailPage() {
+function DeliveryDetailScreen() {
   const params = useParams<{ id: string }>();
   const router = useRouter();
-  const { user, token, isHydrated, referenceDate, logout } = useAuth();
+  const searchParams = useSearchParams();
+  const {
+    user,
+    token,
+    isHydrated,
+    referenceDate,
+    logout,
+    applyReferenceParam,
+  } = useAuth();
 
   const deliveryId = Number(params?.id);
+  const rawFrom = searchParams.get("from");
+  const rawRefDate = searchParams.get("ref_date");
 
   const [detail, setDetail] = useState<DeliveryDetail | null>(null);
   const [metadata, setMetadata] = useState<MetadataResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
+  const currentPathWithSearch = useMemo(() => {
+    const qs = searchParams.toString();
+    const base = `/deliveries/${params?.id || ""}`;
+    return qs ? `${base}?${qs}` : base;
+  }, [params?.id, searchParams]);
+
+  const backHref = useMemo(
+    () => sanitizeInternalPath(rawFrom, user),
+    [rawFrom, user]
+  );
+
+  const backLabel = useMemo(() => {
+    if (backHref.includes("view=inbox")) {
+      return user?.role === "client"
+        ? "Voltar para aprovações"
+        : "Voltar para Fila de Ação";
+    }
+    if (backHref.includes("view=insights")) {
+      return user?.role === "client"
+        ? "Voltar para Resumo da Conta"
+        : "Voltar para Indicadores";
+    }
+    return "Voltar para entregas";
+  }, [backHref, user?.role]);
+
+  useEffect(() => {
+    applyReferenceParam(parseRefDateParam(rawRefDate));
+  }, [rawRefDate, applyReferenceParam]);
+
   useEffect(() => {
     if (isHydrated && (!user || !token)) {
-      router.replace("/login");
+      router.replace(buildLoginRedirectUrl(currentPathWithSearch));
     }
-  }, [isHydrated, user, token, router]);
+  }, [isHydrated, user, token, currentPathWithSearch, router]);
 
   const loadData = useCallback(async () => {
     if (!token || !Number.isFinite(deliveryId) || deliveryId <= 0) {
@@ -48,7 +92,15 @@ export default function DeliveryDetailPage() {
     if (!detailRes.ok) {
       if (detailRes.status === 401) {
         logout();
-        router.replace("/login");
+        router.replace(buildLoginRedirectUrl(currentPathWithSearch));
+        return;
+      }
+      if (detailRes.status === 403) {
+        const refSuffix =
+          rawRefDate && parseRefDateParam(rawRefDate)
+            ? `&ref_date=${encodeURIComponent(rawRefDate)}`
+            : "";
+        router.replace(`/?notice=restricted_delivery${refSuffix}`);
         return;
       }
       setErrorMessage(detailRes.error);
@@ -59,7 +111,15 @@ export default function DeliveryDetailPage() {
     if (metaRes.ok) {
       setMetadata(metaRes.data);
     }
-  }, [token, deliveryId, referenceDate, logout, router]);
+  }, [
+    token,
+    deliveryId,
+    referenceDate,
+    logout,
+    router,
+    currentPathWithSearch,
+    rawRefDate,
+  ]);
 
   useEffect(() => {
     if (isHydrated && user && token) {
@@ -80,11 +140,11 @@ export default function DeliveryDetailPage() {
       <main className="mx-auto w-full max-w-3xl space-y-5 px-4 py-6 sm:px-6 lg:py-8">
         <div className="flex items-center justify-between gap-3">
           <Link
-            href="/"
+            href={backHref}
             className="inline-flex items-center gap-1.5 text-xs font-medium text-[#687082] hover:text-[#23292E]"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
-            Voltar para entregas
+            {backLabel}
           </Link>
 
           <button
@@ -113,7 +173,7 @@ export default function DeliveryDetailPage() {
                 </h1>
                 <p className="mt-1 text-xs text-rose-800">{errorMessage}</p>
                 <Link
-                  href="/"
+                  href={backHref}
                   className="mt-3 inline-flex items-center gap-1 rounded-[8px] border border-rose-200 bg-white px-3 py-1.5 text-xs font-semibold text-rose-800 hover:bg-rose-100/50"
                 >
                   <ArrowLeft className="h-3.5 w-3.5" />
@@ -136,5 +196,19 @@ export default function DeliveryDetailPage() {
         ) : null}
       </main>
     </AppShell>
+  );
+}
+
+export default function DeliveryDetailPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="flex min-h-screen items-center justify-center bg-[#F6F8F9]">
+          <div className="h-6 w-6 animate-spin rounded-full border-2 border-[#E5E8EC] border-t-[#1649FF]" />
+        </div>
+      }
+    >
+      <DeliveryDetailScreen />
+    </Suspense>
   );
 }

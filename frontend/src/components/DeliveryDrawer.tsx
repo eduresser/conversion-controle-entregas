@@ -17,10 +17,13 @@ interface DeliveryDrawerProps {
   role: UserRole;
   token: string;
   referenceDate: string;
+  refDateParam?: string | null;
+  returnHref?: string;
   metadata: MetadataResponse | null;
   onClose: () => void;
   onSelectDelivery: (id: number) => void;
   onDeliveryMutated: () => void;
+  onUnavailableDelivery?: (reason: "restricted" | "missing") => void;
 }
 
 export function DeliveryDrawer({
@@ -29,10 +32,13 @@ export function DeliveryDrawer({
   role,
   token,
   referenceDate,
+  refDateParam = null,
+  returnHref = "/",
   metadata,
   onClose,
   onSelectDelivery,
   onDeliveryMutated,
+  onUnavailableDelivery,
 }: DeliveryDrawerProps) {
   const [detail, setDetail] = useState<DeliveryDetail | null>(null);
   const [loading, setLoading] = useState(false);
@@ -45,12 +51,20 @@ export function DeliveryDrawer({
       const res = await api.getDeliveryById(token, id, referenceDate);
       setLoading(false);
       if (!res.ok) {
+        if (res.status === 403 && onUnavailableDelivery) {
+          onUnavailableDelivery("restricted");
+          return;
+        }
+        if (res.status === 404 && onUnavailableDelivery) {
+          onUnavailableDelivery("missing");
+          return;
+        }
         setError(res.error);
         return;
       }
       setDetail(res.data);
     },
-    [token, referenceDate]
+    [token, referenceDate, onUnavailableDelivery]
   );
 
   useEffect(() => {
@@ -137,7 +151,19 @@ export function DeliveryDrawer({
 
           <div className="flex items-center gap-2">
             <Link
-              href={`/deliveries/${deliveryId}`}
+              href={(() => {
+                const qp = new URLSearchParams();
+                if (returnHref && returnHref !== "/") {
+                  qp.set("from", returnHref);
+                }
+                if (refDateParam) {
+                  qp.set("ref_date", refDateParam);
+                }
+                const qs = qp.toString();
+                return qs
+                  ? `/deliveries/${deliveryId}?${qs}`
+                  : `/deliveries/${deliveryId}`;
+              })()}
               className="inline-flex items-center gap-1 rounded-[6px] px-2.5 py-1 text-xs font-medium text-[#687082] hover:bg-[#F6F8F9] hover:text-[#23292E]"
             >
               <span>Página completa</span>

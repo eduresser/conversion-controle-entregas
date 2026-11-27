@@ -25,12 +25,22 @@ export type DeliveriesLayoutMode = "table" | "board";
 
 export type QuickFilterKey =
   | "all"
+  | "open"
   | "overdue"
   | "on_track"
   | "delivered_late"
+  | "delivered_on_time"
   | "awaiting_client"
   | "needs_reassignment"
   | "has_quality_flags";
+
+export type InboxSectionKey =
+  | "orphans"
+  | "changes"
+  | "overdue"
+  | "final"
+  | "planning"
+  | "all";
 
 export type DeliverySortBy =
   | "priority"
@@ -209,9 +219,12 @@ export interface DashboardSummaryQuery {
   reference_date?: string;
   client_id?: number | null;
   squad_id?: number | null;
+  unassigned_squad_only?: boolean;
   assignee_id?: number | null;
   delivery_type?: string;
   status?: string;
+  requested_month?: string;
+  quality_flag?: string;
   search?: string;
 }
 
@@ -279,15 +292,19 @@ export interface DeliveryListQuery {
   search?: string;
   client_id?: number | null;
   squad_id?: number | null;
+  unassigned_squad_only?: boolean;
   assignee_id?: number | null;
   delivery_type?: string;
   status?: string;
+  requested_month?: string;
   overdue_only?: boolean;
   on_track_only?: boolean;
   delivered_late_only?: boolean;
+  delivered_on_time_only?: boolean;
   awaiting_client_only?: boolean;
   needs_reassignment_only?: boolean;
   has_quality_flags?: boolean;
+  quality_flag?: string;
   open_only?: boolean;
   sort_by?: DeliverySortBy;
   sort_dir?: SortDirection;

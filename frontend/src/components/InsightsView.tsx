@@ -1,39 +1,49 @@
 "use client";
 
 import React from "react";
-import { ArrowUpRight, Database } from "lucide-react";
+import { ArrowUpRight, Database, RotateCcw, X } from "lucide-react";
 import {
+  DELIVERY_TYPE_LABELS,
   QUALITY_FLAG_METADATA,
   STATUS_DOT_CLASSES,
+  STATUS_LABELS,
   formatYearMonthPtBr,
 } from "@/lib/labels";
 import type {
   DashboardSummaryResponse,
+  DeliverySortBy,
   MetadataResponse,
-  QuickFilterKey,
+  SortDirection,
   UserRole,
 } from "@/lib/types";
+import type { FilterValues } from "@/lib/url-state";
+
+export interface InsightJumpTarget {
+  filters: Partial<FilterValues>;
+  sortBy?: DeliverySortBy;
+  sortDir?: SortDirection;
+}
 
 interface InsightsViewProps {
   role: UserRole;
   summary: DashboardSummaryResponse | null;
   metadata: MetadataResponse | null;
+  activeFilters: FilterValues;
   loading: boolean;
-  onJumpToFilter: (patch: {
-    clientId?: string;
-    squadId?: string;
-    deliveryType?: string;
-    status?: string;
-    quickFilter?: QuickFilterKey;
-  }) => void;
+  onChangeScopeFilter: (patch: Partial<FilterValues>) => void;
+  onResetScopeFilters: () => void;
+  onJumpToDeliveries: (target: InsightJumpTarget) => void;
 }
 
 export function InsightsView({
   role,
   summary,
   metadata,
+  activeFilters,
   loading,
-  onJumpToFilter,
+  onChangeScopeFilter,
+  onResetScopeFilters,
+  onJumpToDeliveries,
 }: InsightsViewProps) {
   const isAnalyst = role === "analyst";
 
@@ -75,13 +85,169 @@ export function InsightsView({
       )
     : [];
 
+  const scopePills: Array<{
+    key: string;
+    label: string;
+    clearPatch: Partial<FilterValues>;
+  }> = [];
+
+  if (activeFilters.search.trim()) {
+    scopePills.push({
+      key: "search",
+      label: `Busca: "${activeFilters.search.trim()}"`,
+      clearPatch: { search: "" },
+    });
+  }
+  if (isAnalyst && activeFilters.assigneeId) {
+    const assigneeName =
+      activeFilters.assigneeId === "me"
+        ? "Minhas entregas"
+        : metadata?.assignees.find(
+            (a) => String(a.id) === activeFilters.assigneeId
+          )?.name || `Analista #${activeFilters.assigneeId}`;
+    scopePills.push({
+      key: "assignee",
+      label: `Responsável: ${assigneeName}`,
+      clearPatch: { assigneeId: "" },
+    });
+  }
+  if (activeFilters.status) {
+    scopePills.push({
+      key: "status",
+      label: `Etapa: ${STATUS_LABELS[activeFilters.status] || activeFilters.status}`,
+      clearPatch: { status: "" },
+    });
+  }
+  if (activeFilters.requestedMonth) {
+    scopePills.push({
+      key: "month",
+      label: `Mês: ${formatYearMonthPtBr(activeFilters.requestedMonth)}`,
+      clearPatch: { requestedMonth: "" },
+    });
+  }
+  if (isAnalyst && activeFilters.qualityFlag) {
+    scopePills.push({
+      key: "qualityFlag",
+      label: `Ressalva: ${QUALITY_FLAG_METADATA[activeFilters.qualityFlag]?.label || activeFilters.qualityFlag}`,
+      clearPatch: { qualityFlag: "" },
+    });
+  }
+
+  const hasAnyScopeFilter = Boolean(
+    activeFilters.clientId ||
+      activeFilters.squadId ||
+      activeFilters.deliveryType ||
+      scopePills.length > 0
+  );
+
   return (
     <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {isAnalyst && (
+            <select
+              aria-label="Recortar indicadores por cliente"
+              value={activeFilters.clientId}
+              onChange={(e) =>
+                onChangeScopeFilter({ clientId: e.target.value })
+              }
+              className="h-8.5 max-w-[200px] rounded-[8px] border border-[#E5E8EC] bg-white px-2.5 text-xs text-[#404555] focus:border-[#1649FF] focus:outline-none"
+            >
+              <option value="">Todos os clientes</option>
+              {(metadata?.clients || []).map((client) => (
+                <option key={client.id} value={String(client.id)}>
+                  {client.name}
+                </option>
+              ))}
+            </select>
+          )}
+
+          {isAnalyst && (
+            <select
+              aria-label="Recortar indicadores por squad"
+              value={activeFilters.squadId}
+              onChange={(e) => onChangeScopeFilter({ squadId: e.target.value })}
+              className="h-8.5 rounded-[8px] border border-[#E5E8EC] bg-white px-2.5 text-xs text-[#404555] focus:border-[#1649FF] focus:outline-none"
+            >
+              <option value="">Todas as squads</option>
+              {(metadata?.squads || []).map((squad) => (
+                <option key={squad.id} value={String(squad.id)}>
+                  {squad.name}
+                </option>
+              ))}
+              <option value="none">Sem squad</option>
+            </select>
+          )}
+
+          <select
+            aria-label="Recortar indicadores por tipo de entrega"
+            value={activeFilters.deliveryType}
+            onChange={(e) =>
+              onChangeScopeFilter({ deliveryType: e.target.value })
+            }
+            className="h-8.5 rounded-[8px] border border-[#E5E8EC] bg-white px-2.5 text-xs text-[#404555] focus:border-[#1649FF] focus:outline-none"
+          >
+            <option value="">Todos os tipos</option>
+            {(metadata?.delivery_types || []).map((dt) => (
+              <option key={dt.key} value={dt.key}>
+                {dt.label_pt || DELIVERY_TYPE_LABELS[dt.key] || dt.key}
+              </option>
+            ))}
+          </select>
+
+          {scopePills.map((pill) => (
+            <span
+              key={pill.key}
+              className="inline-flex items-center gap-1.5 rounded-full border border-[#CDD9FF] bg-[#EEF2FF] px-2.5 py-1 text-xs font-medium text-[#1649FF]"
+            >
+              <span>{pill.label}</span>
+              <button
+                type="button"
+                onClick={() => onChangeScopeFilter(pill.clearPatch)}
+                aria-label={`Remover filtro ${pill.label}`}
+                className="rounded-full p-0.5 hover:bg-black/10"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </span>
+          ))}
+
+          {hasAnyScopeFilter && (
+            <button
+              type="button"
+              onClick={onResetScopeFilters}
+              className="pressable inline-flex h-8.5 items-center gap-1 rounded-[8px] px-2.5 text-xs font-medium text-[#687082] hover:bg-white hover:text-[#23292E]"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              Limpar recorte
+            </button>
+          )}
+        </div>
+
+        <span className="text-[11px] text-[#8B93A4]">
+          Clique em qualquer barra, linha ou indicador para abrir as entregas
+          correspondentes
+        </span>
+      </div>
+
       <div className="grid grid-cols-2 gap-px overflow-hidden rounded-[10px] border border-[#E5E8EC] bg-[#E5E8EC] lg:grid-cols-4">
-        <div className="bg-white px-4 py-3.5">
-          <p className="text-xs font-medium text-[#687082]">
-            Entregas aprovadas no prazo
-          </p>
+        <button
+          type="button"
+          onClick={() =>
+            onJumpToDeliveries({
+              filters: { quickFilter: "delivered_on_time", status: "" },
+              sortBy: "delivered_date",
+              sortDir: "desc",
+            })
+          }
+          className="pressable group bg-white px-4 py-3.5 text-left hover:bg-[#F9FAFB]"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs font-medium text-[#687082] group-hover:text-[#1649FF]">
+              Entregas aprovadas no prazo
+            </p>
+            <ArrowUpRight className="h-3.5 w-3.5 text-[#8B93A4] opacity-0 transition-opacity group-hover:opacity-100" />
+          </div>
           <p className="mt-1.5 font-display text-2xl font-semibold text-[#23292E] tabular-nums">
             {summary.on_time_rate_pct !== null
               ? `${summary.on_time_rate_pct}%`
@@ -91,12 +257,25 @@ export function InsightsView({
             {summary.approved_total} concluídas ·{" "}
             {summary.delivered_late_historical} com atraso histórico
           </p>
-        </div>
+        </button>
 
-        <div className="bg-white px-4 py-3.5">
-          <p className="text-xs font-medium text-[#687082]">
-            Tempo médio de ciclo (lead time)
-          </p>
+        <button
+          type="button"
+          onClick={() =>
+            onJumpToDeliveries({
+              filters: { status: "approved", quickFilter: "all" },
+              sortBy: "delivered_date",
+              sortDir: "desc",
+            })
+          }
+          className="pressable group bg-white px-4 py-3.5 text-left hover:bg-[#F9FAFB]"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs font-medium text-[#687082] group-hover:text-[#1649FF]">
+              Tempo médio de ciclo (lead time)
+            </p>
+            <ArrowUpRight className="h-3.5 w-3.5 text-[#8B93A4] opacity-0 transition-opacity group-hover:opacity-100" />
+          </div>
           <p className="mt-1.5 font-display text-2xl font-semibold text-[#23292E] tabular-nums">
             {summary.avg_lead_time_days !== null
               ? `${summary.avg_lead_time_days} dias`
@@ -105,42 +284,75 @@ export function InsightsView({
           <p className="mt-0.5 text-[11px] text-[#8B93A4]">
             Da solicitação até o envio ao cliente
           </p>
-        </div>
+        </button>
 
         <div className="bg-white px-4 py-3.5">
           <p className="text-xs font-medium text-[#687082]">
             Passivo em atraso vs. histórico
           </p>
-          <div className="mt-1.5 flex items-baseline gap-2 tabular-nums">
-            <span
-              className={`font-display text-2xl font-semibold ${
+          <div className="mt-1.5 flex flex-wrap items-baseline gap-2 tabular-nums">
+            <button
+              type="button"
+              onClick={() =>
+                onJumpToDeliveries({
+                  filters: { quickFilter: "overdue", status: "" },
+                  sortBy: "due_date",
+                  sortDir: "asc",
+                })
+              }
+              className={`font-display text-2xl font-semibold hover:underline ${
                 summary.currently_overdue > 0
                   ? "text-[#DC2626]"
                   : "text-[#23292E]"
               }`}
+              title="Ver entregas abertas em atraso ordenadas pelo prazo mais crítico"
             >
               {summary.currently_overdue}
-            </span>
-            <span className="text-xs text-[#8B93A4]">
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                onJumpToDeliveries({
+                  filters: { quickFilter: "delivered_late", status: "" },
+                  sortBy: "delivered_date",
+                  sortDir: "desc",
+                })
+              }
+              className="text-xs text-[#687082] hover:text-[#1649FF] hover:underline"
+              title="Ver entregas concluídas fora do prazo"
+            >
               abertas / {summary.delivered_late_historical} passadas
-            </span>
+            </button>
           </div>
           <p className="mt-0.5 text-[11px] text-[#8B93A4]">
-            Separação entre risco aberto e concluídas
+            Clique para abrir risco aberto ou concluídas fora do prazo
           </p>
         </div>
 
-        <div className="bg-white px-4 py-3.5">
-          <p className="text-xs font-medium text-[#687082]">
-            Média de revisões por entrega
-          </p>
+        <button
+          type="button"
+          onClick={() =>
+            onJumpToDeliveries({
+              filters: { quickFilter: "all" },
+              sortBy: "revisions",
+              sortDir: "desc",
+            })
+          }
+          className="pressable group bg-white px-4 py-3.5 text-left hover:bg-[#F9FAFB]"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs font-medium text-[#687082] group-hover:text-[#1649FF]">
+              Média de revisões por entrega
+            </p>
+            <ArrowUpRight className="h-3.5 w-3.5 text-[#8B93A4] opacity-0 transition-opacity group-hover:opacity-100" />
+          </div>
           <p className="mt-1.5 font-display text-2xl font-semibold text-[#23292E] tabular-nums">
             {summary.avg_revisions !== null ? summary.avg_revisions : "—"}
           </p>
           <p className="mt-0.5 text-[11px] text-[#8B93A4]">
-            {summary.awaiting_client_action} aguardando decisão atual
+            Ver entregas ordenadas por maior volume de revisões
           </p>
-        </div>
+        </button>
       </div>
 
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
@@ -151,8 +363,8 @@ export function InsightsView({
                 Evolução mensal de entregas
               </h2>
               <p className="text-xs text-[#687082]">
-                Demandas solicitadas por mês e proporção concluída dentro vs.
-                fora do prazo
+                Clique em uma barra para ver as demandas do mês (ou no segmento
+                de prazo/atraso)
               </p>
             </div>
             <div className="flex items-center gap-3 text-[11px] text-[#687082]">
@@ -176,7 +388,7 @@ export function InsightsView({
               Sem dados históricos para o recorte selecionado.
             </p>
           ) : (
-            <div className="mt-6 flex h-48 items-end gap-2 sm:gap-3">
+            <div className="mt-6 flex h-48 items-end gap-1.5 sm:gap-2.5">
               {summary.monthly_trend.map((month) => {
                 const reqHeight = Math.max(
                   6,
@@ -188,12 +400,36 @@ export function InsightsView({
                 const lateHeight = Math.round(
                   (month.late_approved_count / maxTrendCount) * 140
                 );
+                const isSelectedMonth =
+                  activeFilters.requestedMonth === month.year_month;
+
+                const jumpAllMonth = () =>
+                  onJumpToDeliveries({
+                    filters: {
+                      requestedMonth: month.year_month,
+                      quickFilter: "all",
+                      status: "",
+                    },
+                    sortBy: "requested_date",
+                    sortDir: "desc",
+                  });
 
                 return (
                   <div
                     key={month.year_month}
-                    className="group flex min-w-0 flex-1 flex-col items-center"
-                    title={`${formatYearMonthPtBr(month.year_month)}: ${month.requested_count} solicitadas · ${month.on_time_approved_count} no prazo · ${month.late_approved_count} com atraso`}
+                    role="button"
+                    tabIndex={0}
+                    onClick={jumpAllMonth}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        jumpAllMonth();
+                      }
+                    }}
+                    className={`group flex min-w-0 flex-1 cursor-pointer flex-col items-center rounded-[6px] px-0.5 py-1 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1649FF]/40 ${
+                      isSelectedMonth ? "bg-[#EEF2FF]/70" : "hover:bg-[#F6F8F9]"
+                    }`}
+                    title={`${formatYearMonthPtBr(month.year_month)}: ${month.requested_count} solicitadas · ${month.on_time_approved_count} no prazo · ${month.late_approved_count} com atraso (clique para abrir na tabela)`}
                   >
                     <span className="mb-1 text-[10px] font-medium text-[#687082] opacity-0 transition-opacity group-hover:opacity-100 tabular-nums">
                       {month.requested_count}
@@ -201,24 +437,54 @@ export function InsightsView({
                     <div className="flex items-end gap-1">
                       <div
                         style={{ height: `${reqHeight}px` }}
-                        className="w-2.5 rounded-t-[3px] bg-slate-200 sm:w-3"
+                        className="w-2.5 rounded-t-[3px] bg-slate-200 transition-colors group-hover:bg-slate-300 sm:w-3"
                       />
                       <div className="flex w-2.5 flex-col justify-end overflow-hidden rounded-t-[3px] sm:w-3">
                         {lateHeight > 0 && (
-                          <div
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onJumpToDeliveries({
+                                filters: {
+                                  requestedMonth: month.year_month,
+                                  quickFilter: "delivered_late",
+                                  status: "",
+                                },
+                                sortBy: "delivered_date",
+                                sortDir: "desc",
+                              });
+                            }}
                             style={{ height: `${lateHeight}px` }}
-                            className="w-full bg-amber-400"
+                            title={`${formatYearMonthPtBr(month.year_month)}: ver ${month.late_approved_count} concluídas com atraso`}
+                            aria-label={`Ver ${month.late_approved_count} entregas com atraso em ${formatYearMonthPtBr(month.year_month)}`}
+                            className="w-full cursor-pointer bg-amber-400 hover:bg-amber-500"
                           />
                         )}
                         {onTimeHeight > 0 && (
-                          <div
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onJumpToDeliveries({
+                                filters: {
+                                  requestedMonth: month.year_month,
+                                  quickFilter: "delivered_on_time",
+                                  status: "",
+                                },
+                                sortBy: "delivered_date",
+                                sortDir: "desc",
+                              });
+                            }}
                             style={{ height: `${onTimeHeight}px` }}
-                            className="w-full bg-[#1649FF]"
+                            title={`${formatYearMonthPtBr(month.year_month)}: ver ${month.on_time_approved_count} aprovadas no prazo`}
+                            aria-label={`Ver ${month.on_time_approved_count} entregas aprovadas no prazo em ${formatYearMonthPtBr(month.year_month)}`}
+                            className="w-full cursor-pointer bg-[#1649FF] hover:bg-[#123CE0]"
                           />
                         )}
                       </div>
                     </div>
-                    <span className="mt-2 truncate text-[10px] text-[#687082] tabular-nums">
+                    <span className="mt-2 truncate text-[10px] font-medium text-[#687082] group-hover:text-[#1649FF] tabular-nums">
                       {formatYearMonthPtBr(month.year_month)}
                     </span>
                   </div>
@@ -246,7 +512,13 @@ export function InsightsView({
                 <button
                   key={st.status}
                   type="button"
-                  onClick={() => onJumpToFilter({ status: st.status })}
+                  onClick={() =>
+                    onJumpToDeliveries({
+                      filters: { status: st.status, quickFilter: "all" },
+                      sortBy: st.is_terminal ? "delivered_date" : "due_date",
+                      sortDir: st.is_terminal ? "desc" : "asc",
+                    })
+                  }
                   className="group block w-full rounded-[8px] p-1.5 text-left hover:bg-[#F6F8F9]"
                 >
                   <div className="flex items-center justify-between text-xs">
@@ -291,13 +563,34 @@ export function InsightsView({
 
           <div className="mt-4 divide-y divide-[#E5E8EC]">
             {summary.by_delivery_type.map((item) => (
-              <button
+              <div
                 key={item.delivery_type}
-                type="button"
+                role="button"
+                tabIndex={0}
                 onClick={() =>
-                  onJumpToFilter({ deliveryType: item.delivery_type })
+                  onJumpToDeliveries({
+                    filters: {
+                      deliveryType: item.delivery_type,
+                      quickFilter: "all",
+                    },
+                    sortBy: "priority",
+                    sortDir: "asc",
+                  })
                 }
-                className="flex w-full items-center justify-between gap-3 py-3 text-left hover:bg-[#F9FAFB]"
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    onJumpToDeliveries({
+                      filters: {
+                        deliveryType: item.delivery_type,
+                        quickFilter: "all",
+                      },
+                      sortBy: "priority",
+                      sortDir: "asc",
+                    });
+                  }
+                }}
+                className="flex w-full cursor-pointer items-center justify-between gap-3 rounded-[6px] px-1.5 py-3 text-left hover:bg-[#F9FAFB]"
               >
                 <div>
                   <p className="text-xs font-semibold text-[#23292E]">
@@ -310,16 +603,32 @@ export function InsightsView({
                 </div>
                 <div className="flex items-center gap-3 tabular-nums">
                   {item.currently_overdue > 0 && (
-                    <span className="text-xs font-medium text-[#DC2626]">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onJumpToDeliveries({
+                          filters: {
+                            deliveryType: item.delivery_type,
+                            quickFilter: "overdue",
+                            status: "",
+                          },
+                          sortBy: "due_date",
+                          sortDir: "asc",
+                        });
+                      }}
+                      className="rounded-full border border-rose-200 bg-rose-50 px-2 py-0.5 text-xs font-medium text-[#DC2626] hover:bg-rose-100"
+                      title={`Ver ${item.currently_overdue} entregas de ${item.label_pt} em atraso`}
+                    >
                       {item.currently_overdue} atrasadas
-                    </span>
+                    </button>
                   )}
                   <span className="font-display text-base font-semibold text-[#23292E]">
                     {item.total_deliveries}
                   </span>
                   <ArrowUpRight className="h-3.5 w-3.5 text-[#8B93A4]" />
                 </div>
-              </button>
+              </div>
             ))}
           </div>
         </section>
@@ -330,8 +639,8 @@ export function InsightsView({
               Carga operacional por Squad
             </h2>
             <p className="text-xs text-[#687082]">
-              Comparativo de entregas em aberto, atrasos ativos e demandas sem
-              responsável
+              Clique na Squad ou em um indicador específico da linha para abrir
+              a fila correspondente
             </p>
 
             <div className="mt-4 overflow-x-auto">
@@ -352,17 +661,24 @@ export function InsightsView({
                 </thead>
                 <tbody className="divide-y divide-[#E5E8EC] tabular-nums">
                   {summary.by_squad.map((sq) => {
-                    const sqId = squadIdByName.get(sq.squad_name);
+                    const sqKey =
+                      sq.squad_name === "Sem squad"
+                        ? "none"
+                        : squadIdByName.get(sq.squad_name);
                     return (
                       <tr
                         key={sq.squad_name}
                         onClick={() => {
-                          if (sqId) {
-                            onJumpToFilter({ squadId: sqId });
+                          if (sqKey) {
+                            onJumpToDeliveries({
+                              filters: { squadId: sqKey, quickFilter: "all" },
+                              sortBy: "priority",
+                              sortDir: "asc",
+                            });
                           }
                         }}
                         className={
-                          sqId
+                          sqKey
                             ? "cursor-pointer hover:bg-[#F9FAFB]"
                             : undefined
                         }
@@ -374,7 +690,28 @@ export function InsightsView({
                           {sq.total_deliveries}
                         </td>
                         <td className="py-2.5 text-right text-[#404555]">
-                          {sq.open_deliveries}
+                          {sqKey && sq.open_deliveries > 0 ? (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onJumpToDeliveries({
+                                  filters: {
+                                    squadId: sqKey,
+                                    quickFilter: "open",
+                                    status: "",
+                                  },
+                                  sortBy: "due_date",
+                                  sortDir: "asc",
+                                });
+                              }}
+                              className="hover:text-[#1649FF] hover:underline"
+                            >
+                              {sq.open_deliveries}
+                            </button>
+                          ) : (
+                            sq.open_deliveries
+                          )}
                         </td>
                         <td
                           className={`py-2.5 text-right font-medium ${
@@ -383,7 +720,28 @@ export function InsightsView({
                               : "text-[#8B93A4]"
                           }`}
                         >
-                          {sq.currently_overdue}
+                          {sqKey && sq.currently_overdue > 0 ? (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onJumpToDeliveries({
+                                  filters: {
+                                    squadId: sqKey,
+                                    quickFilter: "overdue",
+                                    status: "",
+                                  },
+                                  sortBy: "due_date",
+                                  sortDir: "asc",
+                                });
+                              }}
+                              className="hover:underline"
+                            >
+                              {sq.currently_overdue}
+                            </button>
+                          ) : (
+                            sq.currently_overdue
+                          )}
                         </td>
                         <td
                           className={`py-2.5 text-right font-medium ${
@@ -392,10 +750,52 @@ export function InsightsView({
                               : "text-[#8B93A4]"
                           }`}
                         >
-                          {sq.needs_reassignment}
+                          {sqKey && sq.needs_reassignment > 0 ? (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onJumpToDeliveries({
+                                  filters: {
+                                    squadId: sqKey,
+                                    quickFilter: "needs_reassignment",
+                                    status: "",
+                                  },
+                                  sortBy: "due_date",
+                                  sortDir: "asc",
+                                });
+                              }}
+                              className="hover:underline"
+                            >
+                              {sq.needs_reassignment}
+                            </button>
+                          ) : (
+                            sq.needs_reassignment
+                          )}
                         </td>
                         <td className="py-2.5 text-right text-[#687082]">
-                          {sq.delivered_late_historical}
+                          {sqKey && sq.delivered_late_historical > 0 ? (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onJumpToDeliveries({
+                                  filters: {
+                                    squadId: sqKey,
+                                    quickFilter: "delivered_late",
+                                    status: "",
+                                  },
+                                  sortBy: "delivered_date",
+                                  sortDir: "desc",
+                                });
+                              }}
+                              className="hover:text-[#1649FF] hover:underline"
+                            >
+                              {sq.delivered_late_historical}
+                            </button>
+                          ) : (
+                            sq.delivered_late_historical
+                          )}
                         </td>
                       </tr>
                     );
@@ -432,39 +832,109 @@ export function InsightsView({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#E5E8EC] tabular-nums">
-                  {summary.top_clients.map((client) => (
-                    <tr
-                      key={client.client_id}
-                      onClick={() =>
-                        onJumpToFilter({ clientId: String(client.client_id) })
-                      }
-                      className="cursor-pointer hover:bg-[#F9FAFB]"
-                    >
-                      <td className="py-2.5 font-medium text-[#23292E]">
-                        {client.client_name}
-                      </td>
-                      <td className="py-2.5 text-right text-[#404555]">
-                        {client.open_deliveries}
-                      </td>
-                      <td
-                        className={`py-2.5 text-right font-medium ${
-                          client.currently_overdue > 0
-                            ? "text-[#DC2626]"
-                            : "text-[#8B93A4]"
-                        }`}
+                  {summary.top_clients.map((client) => {
+                    const clientKey = String(client.client_id);
+                    return (
+                      <tr
+                        key={client.client_id}
+                        onClick={() =>
+                          onJumpToDeliveries({
+                            filters: { clientId: clientKey, quickFilter: "all" },
+                            sortBy: "priority",
+                            sortDir: "asc",
+                          })
+                        }
+                        className="cursor-pointer hover:bg-[#F9FAFB]"
                       >
-                        {client.currently_overdue}
-                      </td>
-                      <td className="py-2.5 text-right text-[#404555]">
-                        {client.awaiting_client_action}
-                      </td>
-                      <td className="py-2.5 text-right text-[#687082]">
-                        {client.on_time_rate_pct !== null
-                          ? `${client.on_time_rate_pct}%`
-                          : "—"}
-                      </td>
-                    </tr>
-                  ))}
+                        <td className="py-2.5 font-medium text-[#23292E]">
+                          {client.client_name}
+                        </td>
+                        <td className="py-2.5 text-right text-[#404555]">
+                          {client.open_deliveries > 0 ? (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onJumpToDeliveries({
+                                  filters: {
+                                    clientId: clientKey,
+                                    quickFilter: "open",
+                                    status: "",
+                                  },
+                                  sortBy: "due_date",
+                                  sortDir: "asc",
+                                });
+                              }}
+                              className="hover:text-[#1649FF] hover:underline"
+                            >
+                              {client.open_deliveries}
+                            </button>
+                          ) : (
+                            client.open_deliveries
+                          )}
+                        </td>
+                        <td
+                          className={`py-2.5 text-right font-medium ${
+                            client.currently_overdue > 0
+                              ? "text-[#DC2626]"
+                              : "text-[#8B93A4]"
+                          }`}
+                        >
+                          {client.currently_overdue > 0 ? (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onJumpToDeliveries({
+                                  filters: {
+                                    clientId: clientKey,
+                                    quickFilter: "overdue",
+                                    status: "",
+                                  },
+                                  sortBy: "due_date",
+                                  sortDir: "asc",
+                                });
+                              }}
+                              className="hover:underline"
+                            >
+                              {client.currently_overdue}
+                            </button>
+                          ) : (
+                            client.currently_overdue
+                          )}
+                        </td>
+                        <td className="py-2.5 text-right text-[#404555]">
+                          {client.awaiting_client_action > 0 ? (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onJumpToDeliveries({
+                                  filters: {
+                                    clientId: clientKey,
+                                    quickFilter: "awaiting_client",
+                                    status: "",
+                                  },
+                                  sortBy: "due_date",
+                                  sortDir: "asc",
+                                });
+                              }}
+                              className="hover:text-[#1649FF] hover:underline"
+                            >
+                              {client.awaiting_client_action}
+                            </button>
+                          ) : (
+                            client.awaiting_client_action
+                          )}
+                        </td>
+                        <td className="py-2.5 text-right text-[#687082]">
+                          {client.on_time_rate_pct !== null
+                            ? `${client.on_time_rate_pct}%`
+                            : "—"}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -477,7 +947,8 @@ export function InsightsView({
                   Qualidade e saneamento da origem
                 </h2>
                 <p className="text-xs text-[#687082]">
-                  Rastreabilidade automática da importação da planilha legada
+                  Clique em uma ressalva abaixo para filtrar os respectivos
+                  registros na tabela
                 </p>
               </div>
               <Database className="h-4 w-4 shrink-0 text-[#1649FF]" />
@@ -506,22 +977,38 @@ export function InsightsView({
                   </div>
                 </div>
 
-                <div className="mt-3 max-h-48 space-y-1.5 overflow-y-auto pr-1">
+                <div className="mt-3 max-h-48 space-y-1 overflow-y-auto pr-1">
                   {anomalyEntries.map(([flag, count]) => {
                     const meta = QUALITY_FLAG_METADATA[flag];
                     return (
-                      <div
+                      <button
                         key={flag}
-                        className="flex items-center justify-between gap-2 text-xs"
-                        title={meta?.description || flag}
+                        type="button"
+                        onClick={() =>
+                          onJumpToDeliveries({
+                            filters: {
+                              qualityFlag: flag,
+                              quickFilter: "all",
+                              status: "",
+                            },
+                            sortBy: "id",
+                            sortDir: "asc",
+                          })
+                        }
+                        className="group flex w-full items-center justify-between gap-2 rounded-[6px] px-2 py-1 text-left text-xs hover:bg-[#F6F8F9]"
+                        title={
+                          meta?.description ||
+                          `Filtrar registros com ressalva ${flag}`
+                        }
                       >
-                        <span className="truncate text-[#404555]">
+                        <span className="truncate text-[#404555] group-hover:text-[#1649FF]">
                           {meta?.label || flag}
                         </span>
-                        <span className="shrink-0 font-mono text-[11px] font-medium text-[#23292E] tabular-nums">
+                        <span className="inline-flex shrink-0 items-center gap-1 font-mono text-[11px] font-medium text-[#23292E] tabular-nums">
                           {count}
+                          <ArrowUpRight className="h-3 w-3 text-[#8B93A4] opacity-0 transition-opacity group-hover:opacity-100" />
                         </span>
-                      </div>
+                      </button>
                     );
                   })}
                 </div>
@@ -529,11 +1016,19 @@ export function InsightsView({
                 <button
                   type="button"
                   onClick={() =>
-                    onJumpToFilter({ quickFilter: "has_quality_flags" })
+                    onJumpToDeliveries({
+                      filters: {
+                        quickFilter: "has_quality_flags",
+                        qualityFlag: "",
+                        status: "",
+                      },
+                      sortBy: "id",
+                      sortDir: "asc",
+                    })
                   }
                   className="pressable mt-4 inline-flex w-full items-center justify-center gap-1.5 rounded-[8px] border border-[#E5E8EC] bg-white py-2 text-xs font-medium text-[#23292E] hover:bg-[#F6F8F9]"
                 >
-                  <span>Inspecionar entregas com ressalva na tabela</span>
+                  <span>Inspecionar todas com ressalva na tabela</span>
                   <ArrowUpRight className="h-3.5 w-3.5" />
                 </button>
               </>

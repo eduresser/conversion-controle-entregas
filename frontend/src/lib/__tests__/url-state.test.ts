@@ -105,15 +105,21 @@ test("parseWorkspaceUrlState strips agency-only parameters when accessed by a cl
   );
 });
 
-test("inbox section sanitization keeps role-valid sections and drops incompatible ones", () => {
-  const agencyInbox = new URLSearchParams("view=inbox&section=orphans");
+test("inbox section sanitization keeps role-valid sections, migrates legacy keys, and drops incompatible ones", () => {
+  const agencyInbox = new URLSearchParams("view=inbox&section=production");
   assert.equal(
     serializeWorkspaceUrl(parseWorkspaceUrlState(agencyInbox, ANALYST_USER)),
-    "/?view=inbox&section=orphans"
+    "/?view=inbox&section=production"
   );
   assert.equal(
     serializeWorkspaceUrl(parseWorkspaceUrlState(agencyInbox, CLIENT_USER)),
     "/?view=inbox"
+  );
+
+  const legacyChanges = new URLSearchParams("view=inbox&section=changes");
+  assert.equal(
+    serializeWorkspaceUrl(parseWorkspaceUrlState(legacyChanges, ANALYST_USER)),
+    "/?view=inbox&section=planning_changes"
   );
 
   const clientInbox = new URLSearchParams("view=inbox&section=planning");

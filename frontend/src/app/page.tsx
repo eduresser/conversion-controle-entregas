@@ -579,7 +579,7 @@ function WorkspaceScreen() {
 
   const actionCount = summary
     ? isAnalyst
-      ? summary.needs_reassignment + summary.currently_overdue
+      ? summary.analyst_action_count
       : summary.awaiting_client_action
     : 0;
 
@@ -599,8 +599,8 @@ function WorkspaceScreen() {
   const pageSubtitle =
     activeView === "inbox"
       ? isAnalyst
-        ? "Pendências imediatas: demandas sem responsável ativo, pedidos de ajuste e prazos vencidos."
-        : "Planejamentos e entregáveis finais que aguardam sua validação."
+        ? "Jornada operacional em sequência: alocar responsável, ajustar pautas, produzir e revisar entregas devolvidas."
+        : "Valide primeiro os planejamentos para liberar a produção e, em seguida, aprove os entregáveis finais."
       : activeView === "insights"
         ? isAnalyst
           ? "Desempenho de prazos, tempo de ciclo, carga por squad e rastreabilidade da base histórica."

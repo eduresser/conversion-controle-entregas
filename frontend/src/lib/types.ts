@@ -36,10 +36,11 @@ export type QuickFilterKey =
 
 export type InboxSectionKey =
   | "orphans"
-  | "changes"
-  | "overdue"
-  | "final"
+  | "planning_changes"
+  | "production"
+  | "final_changes"
   | "planning"
+  | "final"
   | "all";
 
 export type DeliverySortBy =
@@ -200,6 +201,7 @@ export interface DashboardSummaryResponse {
   on_track_open: number;
   awaiting_client_action: number;
   needs_reassignment: number;
+  analyst_action_count: number;
   delivered_late_historical: number;
   approved_total: number;
   cancelled_total: number;
@@ -317,6 +319,8 @@ export interface DeliveryListQuery {
   delivered_on_time_only?: boolean;
   awaiting_client_only?: boolean;
   needs_reassignment_only?: boolean;
+  has_active_assignee_only?: boolean;
+  changes_scope?: "planning" | "final";
   has_quality_flags?: boolean;
   quality_flag?: string;
   open_only?: boolean;

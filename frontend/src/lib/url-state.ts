@@ -94,14 +94,15 @@ const VALID_SORTS = new Set<DeliverySortBy>([
 
 const ANALYST_INBOX_SECTIONS = new Set<InboxSectionKey>([
   "orphans",
-  "changes",
-  "overdue",
+  "planning_changes",
+  "production",
+  "final_changes",
   "all",
 ]);
 
 const CLIENT_INBOX_SECTIONS = new Set<InboxSectionKey>([
-  "final",
   "planning",
+  "final",
   "all",
 ]);
 
@@ -188,11 +189,18 @@ export function parseWorkspaceUrlState(
     sortDir = "asc";
   }
 
-  const rawSection = (searchParams.get("section") || "").trim() as InboxSectionKey;
+  const rawSectionInput = (searchParams.get("section") || "").trim();
+  const normalizedSection = (
+    rawSectionInput === "changes"
+      ? "planning_changes"
+      : rawSectionInput === "overdue"
+        ? "production"
+        : rawSectionInput
+  ) as InboxSectionKey;
   let inboxSection: InboxSectionKey | null =
-    ANALYST_INBOX_SECTIONS.has(rawSection) ||
-    CLIENT_INBOX_SECTIONS.has(rawSection)
-      ? rawSection
+    ANALYST_INBOX_SECTIONS.has(normalizedSection) ||
+    CLIENT_INBOX_SECTIONS.has(normalizedSection)
+      ? normalizedSection
       : null;
 
   const deliveryId = parsePositiveIntNumber(searchParams.get("delivery"));

@@ -233,6 +233,8 @@ export const api = {
       delivered_on_time_only: query.delivered_on_time_only,
       awaiting_client_only: query.awaiting_client_only,
       needs_reassignment_only: query.needs_reassignment_only,
+      has_active_assignee_only: query.has_active_assignee_only,
+      changes_scope: query.changes_scope,
       has_quality_flags: query.has_quality_flags,
       quality_flag: query.quality_flag,
       open_only: query.open_only,

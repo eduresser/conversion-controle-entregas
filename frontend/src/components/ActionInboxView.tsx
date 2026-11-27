@@ -2,15 +2,14 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  AlertCircle,
   CheckCircle2,
   ChevronDown,
-  Clock,
   ExternalLink,
   FileCheck2,
   ListChecks,
   Loader2,
   RefreshCw,
+  Send,
   UserPlus,
   UserX,
 } from "lucide-react";
@@ -51,10 +50,11 @@ interface ActionInboxViewProps {
 
 type SectionKey =
   | "analyst-orphans"
-  | "analyst-changes"
-  | "analyst-overdue"
-  | "client-final"
-  | "client-planning";
+  | "analyst-planning-changes"
+  | "analyst-production"
+  | "analyst-final-changes"
+  | "client-planning"
+  | "client-final";
 
 interface QueueBucket {
   items: DeliveryItem[];
@@ -66,15 +66,32 @@ interface QueueBucket {
 function createEmptyBuckets(): Record<SectionKey, QueueBucket> {
   return {
     "analyst-orphans": { items: [], total: 0, nextPage: 1, loadingMore: false },
-    "analyst-changes": { items: [], total: 0, nextPage: 1, loadingMore: false },
-    "analyst-overdue": { items: [], total: 0, nextPage: 1, loadingMore: false },
-    "client-final": { items: [], total: 0, nextPage: 1, loadingMore: false },
+    "analyst-planning-changes": {
+      items: [],
+      total: 0,
+      nextPage: 1,
+      loadingMore: false,
+    },
+    "analyst-production": {
+      items: [],
+      total: 0,
+      nextPage: 1,
+      loadingMore: false,
+    },
+    "analyst-final-changes": {
+      items: [],
+      total: 0,
+      nextPage: 1,
+      loadingMore: false,
+    },
     "client-planning": { items: [], total: 0, nextPage: 1, loadingMore: false },
+    "client-final": { items: [], total: 0, nextPage: 1, loadingMore: false },
   };
 }
 
 interface CollapsibleActionSectionProps {
   id: SectionKey;
+  stepNumber: number;
   title: string;
   subtitle: string;
   count: number;
@@ -91,6 +108,7 @@ interface CollapsibleActionSectionProps {
 
 function CollapsibleActionSection({
   id,
+  stepNumber,
   title,
   subtitle,
   count,
@@ -147,6 +165,9 @@ function CollapsibleActionSection({
           </span>
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center rounded bg-[#F1F3F6] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#687082] tabular-nums">
+                ETAPA {stepNumber}
+              </span>
               <h2 className="font-display text-sm font-semibold text-[#23292E]">
                 {title}
               </h2>
@@ -214,18 +235,20 @@ function CollapsibleActionSection({
 
 const SECTION_ID_TO_URL_KEY: Record<SectionKey, Exclude<InboxSectionKey, "all">> = {
   "analyst-orphans": "orphans",
-  "analyst-changes": "changes",
-  "analyst-overdue": "overdue",
-  "client-final": "final",
+  "analyst-planning-changes": "planning_changes",
+  "analyst-production": "production",
+  "analyst-final-changes": "final_changes",
   "client-planning": "planning",
+  "client-final": "final",
 };
 
 const URL_KEY_TO_SECTION_ID: Record<Exclude<InboxSectionKey, "all">, SectionKey> = {
   orphans: "analyst-orphans",
-  changes: "analyst-changes",
-  overdue: "analyst-overdue",
-  final: "client-final",
+  planning_changes: "analyst-planning-changes",
+  production: "analyst-production",
+  final_changes: "analyst-final-changes",
   planning: "client-planning",
+  final: "client-final",
 };
 
 function buildSectionQuery(
@@ -236,23 +259,32 @@ function buildSectionQuery(
     case "analyst-orphans":
       return {
         needs_reassignment_only: true,
-        reference_date: referenceDate,
-      };
-    case "analyst-changes":
-      return {
-        status: "changes_requested",
-        reference_date: referenceDate,
-      };
-    case "analyst-overdue":
-      return {
-        overdue_only: true,
         sort_by: "due_date",
         sort_dir: "asc",
         reference_date: referenceDate,
       };
-    case "client-final":
+    case "analyst-planning-changes":
       return {
-        status: "pending_approval",
+        has_active_assignee_only: true,
+        status: "changes_requested",
+        changes_scope: "planning",
+        sort_by: "due_date",
+        sort_dir: "asc",
+        reference_date: referenceDate,
+      };
+    case "analyst-production":
+      return {
+        has_active_assignee_only: true,
+        status: "in_production",
+        sort_by: "due_date",
+        sort_dir: "asc",
+        reference_date: referenceDate,
+      };
+    case "analyst-final-changes":
+      return {
+        has_active_assignee_only: true,
+        status: "changes_requested",
+        changes_scope: "final",
         sort_by: "due_date",
         sort_dir: "asc",
         reference_date: referenceDate,
@@ -260,6 +292,13 @@ function buildSectionQuery(
     case "client-planning":
       return {
         status: "pending_planning",
+        sort_by: "due_date",
+        sort_dir: "asc",
+        reference_date: referenceDate,
+      };
+    case "client-final":
+      return {
+        status: "pending_approval",
         sort_by: "due_date",
         sort_dir: "asc",
         reference_date: referenceDate,
@@ -294,10 +333,11 @@ export function ActionInboxView({
   bucketsRef.current = buckets;
   const loadingMoreGuardRef = useRef<Record<SectionKey, boolean>>({
     "analyst-orphans": false,
-    "analyst-changes": false,
-    "analyst-overdue": false,
-    "client-final": false,
+    "analyst-planning-changes": false,
+    "analyst-production": false,
+    "analyst-final-changes": false,
     "client-planning": false,
+    "client-final": false,
   });
   const cycleRef = useRef(0);
   const prevScopeSignatureRef = useRef<string | null>(null);
@@ -306,8 +346,13 @@ export function ActionInboxView({
   const roleSectionKeys = useMemo<SectionKey[]>(
     () =>
       isAnalyst
-        ? ["analyst-orphans", "analyst-changes", "analyst-overdue"]
-        : ["client-final", "client-planning"],
+        ? [
+            "analyst-orphans",
+            "analyst-planning-changes",
+            "analyst-production",
+            "analyst-final-changes",
+          ]
+        : ["client-planning", "client-final"],
     [isAnalyst]
   );
 
@@ -585,10 +630,11 @@ export function ActionInboxView({
   };
 
   const orphanBucket = buckets["analyst-orphans"];
-  const changesBucket = buckets["analyst-changes"];
-  const overdueBucket = buckets["analyst-overdue"];
-  const finalBucket = buckets["client-final"];
-  const planningBucket = buckets["client-planning"];
+  const planningChangesBucket = buckets["analyst-planning-changes"];
+  const productionBucket = buckets["analyst-production"];
+  const finalChangesBucket = buckets["analyst-final-changes"];
+  const clientPlanningBucket = buckets["client-planning"];
+  const clientFinalBucket = buckets["client-final"];
 
   const handleBulkReassignOrphans = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -657,8 +703,8 @@ export function ActionInboxView({
 
         <div className="flex items-center justify-between px-0.5 text-xs text-[#687082]">
           <span>
-            Clique em uma categoria abaixo para abrir a tabela de itens
-            pendentes.
+            As validações seguem a ordem do fluxo: primeiro os planejamentos e
+            depois os entregáveis finais.
           </span>
           {availableSectionIds.length > 1 && (
             <button
@@ -678,14 +724,116 @@ export function ActionInboxView({
           )}
         </div>
 
-        {finalBucket.total > 0 && (
+        {clientPlanningBucket.total > 0 && (
+          <CollapsibleActionSection
+            id="client-planning"
+            stepNumber={1}
+            title="Planejamentos aguardando validação"
+            subtitle="Pautas e escopos iniciais que precisam do seu de acordo para liberar o início da produção."
+            count={clientPlanningBucket.total}
+            loadedCount={clientPlanningBucket.items.length}
+            loadingMore={clientPlanningBucket.loadingMore}
+            onLoadMore={loadMoreSection}
+            badgeTone="warning"
+            icon={<ListChecks className="h-4 w-4 text-[#D97706]" />}
+            isOpen={Boolean(openSections["client-planning"])}
+            onToggle={() => toggleSection("client-planning")}
+          >
+            <table className="min-w-full border-collapse text-left">
+              <thead>
+                <tr className="text-[11px] font-medium text-[#687082]">
+                  <th scope="col" className={`w-20 px-4 py-2.5 ${stickyInboxTh}`}>
+                    ID
+                  </th>
+                  <th
+                    scope="col"
+                    className={`min-w-[240px] px-3 py-2.5 ${stickyInboxTh}`}
+                  >
+                    Entrega
+                  </th>
+                  <th scope="col" className={`px-3 py-2.5 ${stickyInboxTh}`}>
+                    Tipo
+                  </th>
+                  <th scope="col" className={`px-3 py-2.5 ${stickyInboxTh}`}>
+                    Solicitação
+                  </th>
+                  <th scope="col" className={`px-3 py-2.5 ${stickyInboxTh}`}>
+                    Prazo previsto
+                  </th>
+                  <th
+                    scope="col"
+                    className={`px-4 py-2.5 text-right ${stickyInboxTh}`}
+                  >
+                    Ação
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#E5E8EC] text-xs">
+                {clientPlanningBucket.items.map((item) => {
+                  const isSelected = selectedDeliveryId === item.id;
+                  const sla = describeSlaSignal(item);
+                  return (
+                    <tr
+                      key={item.id}
+                      onClick={() => onSelectDelivery(item.id)}
+                      className={`cursor-pointer transition-colors ${
+                        isSelected
+                          ? "bg-[#EEF2FF]/75"
+                          : "bg-white hover:bg-[#F9FAFB]"
+                      }`}
+                    >
+                      <td className="px-4 py-3 font-mono text-xs text-[#687082] tabular-nums">
+                        {getDeliveryCode(item.legacy_id, item.id)}
+                      </td>
+                      <td className="px-3 py-3 font-medium text-[#23292E]">
+                        {item.title}
+                      </td>
+                      <td className="px-3 py-3 text-[#404555]">
+                        {DELIVERY_TYPE_LABELS[item.delivery_type]}
+                      </td>
+                      <td className="px-3 py-3 text-[#687082] tabular-nums">
+                        {formatDatePtBr(item.requested_date)}
+                      </td>
+                      <td className="px-3 py-3 tabular-nums">
+                        <span
+                          className={
+                            sla.tone === "danger"
+                              ? "font-medium text-[#DC2626]"
+                              : "text-[#404555]"
+                          }
+                        >
+                          {formatDatePtBr(item.due_date)}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3 text-right">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onSelectDelivery(item.id);
+                          }}
+                          className="pressable rounded-[6px] bg-[#1649FF] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#123CE0]"
+                        >
+                          Validar pauta
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </CollapsibleActionSection>
+        )}
+
+        {clientFinalBucket.total > 0 && (
           <CollapsibleActionSection
             id="client-final"
+            stepNumber={2}
             title="Entregas prontas para aprovação final"
-            subtitle="Entregáveis concluídos aguardando sua validação ou pedido de ajuste."
-            count={finalBucket.total}
-            loadedCount={finalBucket.items.length}
-            loadingMore={finalBucket.loadingMore}
+            subtitle="Entregáveis concluídos aguardando sua aprovação final ou pedido de ajuste."
+            count={clientFinalBucket.total}
+            loadedCount={clientFinalBucket.items.length}
+            loadingMore={clientFinalBucket.loadingMore}
             onLoadMore={loadMoreSection}
             badgeTone="primary"
             icon={<FileCheck2 className="h-4 w-4 text-[#1649FF]" />}
@@ -722,7 +870,7 @@ export function ActionInboxView({
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E5E8EC] text-xs">
-                {finalBucket.items.map((item) => {
+                {clientFinalBucket.items.map((item) => {
                   const isSelected = selectedDeliveryId === item.id;
                   return (
                     <tr
@@ -783,97 +931,6 @@ export function ActionInboxView({
             </table>
           </CollapsibleActionSection>
         )}
-
-        {planningBucket.total > 0 && (
-          <CollapsibleActionSection
-            id="client-planning"
-            title="Planejamentos aguardando validação"
-            subtitle="Pautas e escopos iniciais que precisam do seu de acordo antes da produção."
-            count={planningBucket.total}
-            loadedCount={planningBucket.items.length}
-            loadingMore={planningBucket.loadingMore}
-            onLoadMore={loadMoreSection}
-            badgeTone="warning"
-            icon={<ListChecks className="h-4 w-4 text-[#D97706]" />}
-            isOpen={Boolean(openSections["client-planning"])}
-            onToggle={() => toggleSection("client-planning")}
-          >
-            <table className="min-w-full border-collapse text-left">
-              <thead>
-                <tr className="text-[11px] font-medium text-[#687082]">
-                  <th scope="col" className={`w-20 px-4 py-2.5 ${stickyInboxTh}`}>
-                    ID
-                  </th>
-                  <th
-                    scope="col"
-                    className={`min-w-[240px] px-3 py-2.5 ${stickyInboxTh}`}
-                  >
-                    Entrega
-                  </th>
-                  <th scope="col" className={`px-3 py-2.5 ${stickyInboxTh}`}>
-                    Tipo
-                  </th>
-                  <th scope="col" className={`px-3 py-2.5 ${stickyInboxTh}`}>
-                    Solicitação
-                  </th>
-                  <th scope="col" className={`px-3 py-2.5 ${stickyInboxTh}`}>
-                    Prazo previsto
-                  </th>
-                  <th
-                    scope="col"
-                    className={`px-4 py-2.5 text-right ${stickyInboxTh}`}
-                  >
-                    Ação
-                  </th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#E5E8EC] text-xs">
-                {planningBucket.items.map((item) => {
-                  const isSelected = selectedDeliveryId === item.id;
-                  return (
-                    <tr
-                      key={item.id}
-                      onClick={() => onSelectDelivery(item.id)}
-                      className={`cursor-pointer transition-colors ${
-                        isSelected
-                          ? "bg-[#EEF2FF]/75"
-                          : "bg-white hover:bg-[#F9FAFB]"
-                      }`}
-                    >
-                      <td className="px-4 py-3 font-mono text-xs text-[#687082] tabular-nums">
-                        {getDeliveryCode(item.legacy_id, item.id)}
-                      </td>
-                      <td className="px-3 py-3 font-medium text-[#23292E]">
-                        {item.title}
-                      </td>
-                      <td className="px-3 py-3 text-[#404555]">
-                        {DELIVERY_TYPE_LABELS[item.delivery_type]}
-                      </td>
-                      <td className="px-3 py-3 text-[#687082] tabular-nums">
-                        {formatDatePtBr(item.requested_date)}
-                      </td>
-                      <td className="px-3 py-3 text-[#404555] tabular-nums">
-                        {formatDatePtBr(item.due_date)}
-                      </td>
-                      <td className="px-4 py-3 text-right">
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onSelectDelivery(item.id);
-                          }}
-                          className="pressable rounded-[6px] bg-[#1649FF] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#123CE0]"
-                        >
-                          Validar pauta
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </CollapsibleActionSection>
-        )}
       </div>
     );
   }
@@ -886,8 +943,8 @@ export function ActionInboxView({
           Fila operacional zerada
         </h2>
         <p className="mx-auto mt-1 max-w-md text-xs text-[#687082]">
-          Não há entregas sem responsável ativo, com ajustes pendentes ou em
-          atraso na data de referência atual.
+          Não há demandas sem responsável, ajustes devolvidos ou entregas em
+          produção pendentes na data de referência atual.
         </p>
       </div>
     );
@@ -896,6 +953,10 @@ export function ActionInboxView({
   const allAnalystExpanded = availableSectionIds.every((key) =>
     Boolean(openSections[key])
   );
+
+  const overdueInProductionCount = productionBucket.items.filter(
+    (item) => item.is_currently_overdue
+  ).length;
 
   return (
     <div className="space-y-3">
@@ -907,8 +968,8 @@ export function ActionInboxView({
 
       <div className="flex items-center justify-between px-0.5 text-xs text-[#687082]">
         <span>
-          Clique em uma frente de ação para expandir a respectiva tabela de
-          entregas.
+          As frentes seguem a sequência operacional da entrega, sem repetir a
+          mesma demanda em mais de uma lista.
         </span>
         {availableSectionIds.length > 1 && (
           <button
@@ -931,7 +992,8 @@ export function ActionInboxView({
       {orphanBucket.total > 0 && (
         <CollapsibleActionSection
           id="analyst-orphans"
-          title="Sem responsável ativo"
+          stepNumber={1}
+          title="Alocar responsável ativo"
           subtitle="Entregas abertas sem analista alocado ou vinculadas a profissional desligado."
           count={orphanBucket.total}
           loadedCount={orphanBucket.items.length}
@@ -1002,7 +1064,7 @@ export function ActionInboxView({
                   Cliente
                 </th>
                 <th scope="col" className={`px-3 py-2.5 ${stickyInboxTh}`}>
-                  Etapa
+                  Etapa atual
                 </th>
                 <th scope="col" className={`px-3 py-2.5 ${stickyInboxTh}`}>
                   Vínculo atual
@@ -1085,19 +1147,20 @@ export function ActionInboxView({
         </CollapsibleActionSection>
       )}
 
-      {changesBucket.total > 0 && (
+      {planningChangesBucket.total > 0 && (
         <CollapsibleActionSection
-          id="analyst-changes"
-          title="Ajustes solicitados pelo cliente"
-          subtitle="Planejamentos ou entregáveis devolvidos com comentários para revisão da equipe."
-          count={changesBucket.total}
-          loadedCount={changesBucket.items.length}
-          loadingMore={changesBucket.loadingMore}
+          id="analyst-planning-changes"
+          stepNumber={2}
+          title="Ajustar planejamentos devolvidos"
+          subtitle="Pautas e escopos devolvidos pelo cliente aguardando ajuste e reenvio para liberar a produção."
+          count={planningChangesBucket.total}
+          loadedCount={planningChangesBucket.items.length}
+          loadingMore={planningChangesBucket.loadingMore}
           onLoadMore={loadMoreSection}
           badgeTone="warning"
-          icon={<RefreshCw className="h-4 w-4 text-[#D97706]" />}
-          isOpen={Boolean(openSections["analyst-changes"])}
-          onToggle={() => toggleSection("analyst-changes")}
+          icon={<ListChecks className="h-4 w-4 text-[#D97706]" />}
+          isOpen={Boolean(openSections["analyst-planning-changes"])}
+          onToggle={() => toggleSection("analyst-planning-changes")}
         >
           <table className="min-w-full border-collapse text-left">
             <thead>
@@ -1115,10 +1178,10 @@ export function ActionInboxView({
                   Cliente
                 </th>
                 <th scope="col" className={`px-3 py-2.5 ${stickyInboxTh}`}>
-                  Escopo do ajuste
+                  Responsável
                 </th>
                 <th scope="col" className={`px-3 py-2.5 ${stickyInboxTh}`}>
-                  Responsável
+                  Revisões
                 </th>
                 <th scope="col" className={`px-3 py-2.5 ${stickyInboxTh}`}>
                   Prazo &amp; SLA
@@ -1132,7 +1195,7 @@ export function ActionInboxView({
               </tr>
             </thead>
             <tbody className="divide-y divide-[#E5E8EC] text-xs">
-              {changesBucket.items.map((item) => {
+              {planningChangesBucket.items.map((item) => {
                 const sla = describeSlaSignal(item);
                 const isSelected = selectedDeliveryId === item.id;
                 return (
@@ -1154,16 +1217,13 @@ export function ActionInboxView({
                     <td className="px-3 py-3 text-[#404555]">
                       {item.client_name}
                     </td>
-                    <td className="px-3 py-3 text-[#D97706]">
-                      {item.planning_approval_status === "rejected"
-                        ? "Planejamento"
-                        : "Entrega final"}
-                      {(item.revision_count ?? 0) > 0
-                        ? ` (${item.revision_count}x)`
-                        : ""}
-                    </td>
                     <td className="px-3 py-3 text-[#404555]">
-                      {item.assignee_name || "Sem analista"}
+                      {item.assignee_name || "—"}
+                    </td>
+                    <td className="px-3 py-3 text-[#D97706] tabular-nums">
+                      {(item.revision_count ?? 0) > 0
+                        ? `${item.revision_count}x`
+                        : "1x"}
                     </td>
                     <td className="px-3 py-3 tabular-nums">
                       <span
@@ -1185,7 +1245,7 @@ export function ActionInboxView({
                         }}
                         className="rounded-[6px] border border-[#E5E8EC] bg-white px-2.5 py-1 text-xs font-medium text-[#23292E] hover:bg-[#F6F8F9]"
                       >
-                        Revisar
+                        Reenviar pauta
                       </button>
                     </td>
                   </tr>
@@ -1196,19 +1256,28 @@ export function ActionInboxView({
         </CollapsibleActionSection>
       )}
 
-      {overdueBucket.total > 0 && (
+      {productionBucket.total > 0 && (
         <CollapsibleActionSection
-          id="analyst-overdue"
-          title="Entregas abertas em atraso"
-          subtitle="Demandas ainda não concluídas cujo prazo já venceu na data de referência."
-          count={overdueBucket.total}
-          loadedCount={overdueBucket.items.length}
-          loadingMore={overdueBucket.loadingMore}
+          id="analyst-production"
+          stepNumber={3}
+          title="Produzir e enviar entregas"
+          subtitle="Demandas em execução prontas para conclusão e envio ao cliente, ordenadas pelos prazos mais críticos."
+          count={productionBucket.total}
+          loadedCount={productionBucket.items.length}
+          loadingMore={productionBucket.loadingMore}
           onLoadMore={loadMoreSection}
-          badgeTone="danger"
-          icon={<Clock className="h-4 w-4 text-[#DC2626]" />}
-          isOpen={Boolean(openSections["analyst-overdue"])}
-          onToggle={() => toggleSection("analyst-overdue")}
+          badgeTone={overdueInProductionCount > 0 ? "danger" : "primary"}
+          icon={
+            <Send
+              className={`h-4 w-4 ${
+                overdueInProductionCount > 0
+                  ? "text-[#DC2626]"
+                  : "text-[#1649FF]"
+              }`}
+            />
+          }
+          isOpen={Boolean(openSections["analyst-production"])}
+          onToggle={() => toggleSection("analyst-production")}
         >
           <table className="min-w-full border-collapse text-left">
             <thead>
@@ -1226,13 +1295,13 @@ export function ActionInboxView({
                   Cliente
                 </th>
                 <th scope="col" className={`px-3 py-2.5 ${stickyInboxTh}`}>
-                  Etapa
+                  Tipo
                 </th>
                 <th scope="col" className={`px-3 py-2.5 ${stickyInboxTh}`}>
                   Responsável
                 </th>
                 <th scope="col" className={`px-3 py-2.5 ${stickyInboxTh}`}>
-                  Prazo &amp; Atraso
+                  Prazo &amp; SLA
                 </th>
                 <th
                   scope="col"
@@ -1243,7 +1312,8 @@ export function ActionInboxView({
               </tr>
             </thead>
             <tbody className="divide-y divide-[#E5E8EC] text-xs">
-              {overdueBucket.items.map((item) => {
+              {productionBucket.items.map((item) => {
+                const sla = describeSlaSignal(item);
                 const isSelected = selectedDeliveryId === item.id;
                 return (
                   <tr
@@ -1265,30 +1335,131 @@ export function ActionInboxView({
                       {item.client_name}
                     </td>
                     <td className="px-3 py-3 text-[#404555]">
-                      <span className="inline-flex items-center gap-1.5">
-                        <span
-                          className={`h-1.5 w-1.5 rounded-full ${STATUS_DOT_CLASSES[item.status]}`}
-                        />
-                        {STATUS_LABELS[item.status]}
+                      {DELIVERY_TYPE_LABELS[item.delivery_type]}
+                    </td>
+                    <td className="px-3 py-3 text-[#404555]">
+                      {item.assignee_name || "—"}
+                    </td>
+                    <td className="px-3 py-3 tabular-nums">
+                      <span
+                        className={
+                          sla.tone === "danger"
+                            ? "font-medium text-[#DC2626]"
+                            : sla.tone === "warning"
+                              ? "text-[#D97706]"
+                              : "text-[#404555]"
+                        }
+                      >
+                        {formatDatePtBr(item.due_date)} · {sla.label}
                       </span>
                     </td>
-                    <td
-                      className={`px-3 py-3 ${
-                        item.needs_reassignment
-                          ? "font-medium text-[#DC2626]"
-                          : "text-[#404555]"
-                      }`}
-                    >
-                      {item.assignee_name
-                        ? item.assignee_is_active === false
-                          ? `${item.assignee_name} (inativo)`
-                          : item.assignee_name
-                        : "Sem analista"}
+                    <td className="px-4 py-3 text-right">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onSelectDelivery(item.id);
+                        }}
+                        className="pressable rounded-[6px] bg-[#1649FF] px-2.5 py-1 text-xs font-semibold text-white hover:bg-[#123CE0]"
+                      >
+                        Enviar entrega
+                      </button>
                     </td>
-                    <td className="px-3 py-3 font-medium text-[#DC2626] tabular-nums">
-                      <span className="inline-flex items-center gap-1">
-                        <AlertCircle className="h-3.5 w-3.5 shrink-0" />
-                        +{item.days_overdue}d ({formatDatePtBr(item.due_date)})
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </CollapsibleActionSection>
+      )}
+
+      {finalChangesBucket.total > 0 && (
+        <CollapsibleActionSection
+          id="analyst-final-changes"
+          stepNumber={4}
+          title="Revisar entregáveis finais devolvidos"
+          subtitle="Entregas finais avaliadas com pedido de ajuste pelo cliente aguardando revisão e novo envio."
+          count={finalChangesBucket.total}
+          loadedCount={finalChangesBucket.items.length}
+          loadingMore={finalChangesBucket.loadingMore}
+          onLoadMore={loadMoreSection}
+          badgeTone="warning"
+          icon={<RefreshCw className="h-4 w-4 text-[#D97706]" />}
+          isOpen={Boolean(openSections["analyst-final-changes"])}
+          onToggle={() => toggleSection("analyst-final-changes")}
+        >
+          <table className="min-w-full border-collapse text-left">
+            <thead>
+              <tr className="text-[11px] font-medium text-[#687082]">
+                <th scope="col" className={`w-20 px-4 py-2.5 ${stickyInboxTh}`}>
+                  ID
+                </th>
+                <th
+                  scope="col"
+                  className={`min-w-[230px] px-3 py-2.5 ${stickyInboxTh}`}
+                >
+                  Entrega
+                </th>
+                <th scope="col" className={`px-3 py-2.5 ${stickyInboxTh}`}>
+                  Cliente
+                </th>
+                <th scope="col" className={`px-3 py-2.5 ${stickyInboxTh}`}>
+                  Responsável
+                </th>
+                <th scope="col" className={`px-3 py-2.5 ${stickyInboxTh}`}>
+                  Revisões
+                </th>
+                <th scope="col" className={`px-3 py-2.5 ${stickyInboxTh}`}>
+                  Prazo &amp; SLA
+                </th>
+                <th
+                  scope="col"
+                  className={`px-4 py-2.5 text-right ${stickyInboxTh}`}
+                >
+                  Ação
+                </th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#E5E8EC] text-xs">
+              {finalChangesBucket.items.map((item) => {
+                const sla = describeSlaSignal(item);
+                const isSelected = selectedDeliveryId === item.id;
+                return (
+                  <tr
+                    key={item.id}
+                    onClick={() => onSelectDelivery(item.id)}
+                    className={`cursor-pointer transition-colors ${
+                      isSelected
+                        ? "bg-[#EEF2FF]/75"
+                        : "bg-white hover:bg-[#F9FAFB]"
+                    }`}
+                  >
+                    <td className="px-4 py-3 font-mono text-xs text-[#687082] tabular-nums">
+                      {getDeliveryCode(item.legacy_id, item.id)}
+                    </td>
+                    <td className="px-3 py-3 font-medium text-[#23292E]">
+                      {item.title}
+                    </td>
+                    <td className="px-3 py-3 text-[#404555]">
+                      {item.client_name}
+                    </td>
+                    <td className="px-3 py-3 text-[#404555]">
+                      {item.assignee_name || "—"}
+                    </td>
+                    <td className="px-3 py-3 text-[#D97706] tabular-nums">
+                      {(item.revision_count ?? 0) > 0
+                        ? `${item.revision_count}x`
+                        : "1x"}
+                    </td>
+                    <td className="px-3 py-3 tabular-nums">
+                      <span
+                        className={
+                          sla.tone === "danger"
+                            ? "font-medium text-[#DC2626]"
+                            : "text-[#404555]"
+                        }
+                      >
+                        {formatDatePtBr(item.due_date)} · {sla.label}
                       </span>
                     </td>
                     <td className="px-4 py-3 text-right">
@@ -1300,7 +1471,7 @@ export function ActionInboxView({
                         }}
                         className="rounded-[6px] border border-[#E5E8EC] bg-white px-2.5 py-1 text-xs font-medium text-[#23292E] hover:bg-[#F6F8F9]"
                       >
-                        Abrir
+                        Enviar revisão
                       </button>
                     </td>
                   </tr>

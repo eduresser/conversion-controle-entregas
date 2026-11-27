@@ -55,8 +55,9 @@ cp .env.example .env && docker compose up --build -d
 
 ## 6. Uso de IA no Desenvolvimento
 
-Utilizei o **OpenCode** como agente de engenharia apoiado por fluxos estruturados de produto e qualidade:
+Utilizei o **OpenCode** como agente de engenharia apoiado por fluxos estruturados de produto, design e qualidade:
 
 - **Discovery & Grilling de Produto:** sessões de perguntas críticas sobre as anomalias reais de `controle_entregas.xlsx` para definir regras de negócio antes de codificar (ex.: separação entre atraso histórico e aberto, corte `31/10/2026` e dispensa de planejamento em `Relatório`).
-- **Desenvolvimento Orientado a Especificação (`onp-spec`):** decomposição rastreável entre histórias de usuário, critérios de aceite e testes automatizados (`pytest`) cobrindo deduplicação, máquina de estados e isolamento multi-cliente.
-- **Aceleração de Código e BI:** apoio na escrita do pipeline Pandas, views Star Schema, endpoints FastAPI e componentes Next.js. Toda decisão de saneamento, conciliação de conflitos de status e priorização de roadmap foi auditada manualmente contra os números da planilha original.
+- **Desenvolvimento Orientado a Especificação (Spec-Driven Development):** decomposição rastreável entre histórias de usuário, critérios de aceite e testes automatizados (`pytest`) cobrindo deduplicação, máquina de estados e isolamento multi-cliente.
+- **Design System e UI/UX:** uso de skills de frontend para identificar o design system da empresa, ajustar o tema visual da aplicação e melhorar a interface e experiência de uso (UI/UX).
+- **Aceleração de Código, BI e Revisão Humana:** apoio na escrita do pipeline Pandas, views Star Schema, endpoints FastAPI e componentes Next.js. Todo o código gerado foi revisado por mim, e cada decisão de saneamento, conciliação de conflitos de status e priorização de roadmap foi auditada manualmente contra os números da planilha original.

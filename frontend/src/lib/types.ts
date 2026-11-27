@@ -228,6 +228,20 @@ export interface DashboardSummaryQuery {
   search?: string;
 }
 
+export interface DashboardClientsQuery extends DashboardSummaryQuery {
+  page?: number;
+  page_size?: number;
+}
+
+export interface PaginatedClientSummariesResponse {
+  page: number;
+  page_size: number;
+  total: number;
+  total_pages: number;
+  reference_date: string;
+  items: ClientSummaryItem[];
+}
+
 export interface DeliveryEventItem {
   id: number;
   delivery_id: number;

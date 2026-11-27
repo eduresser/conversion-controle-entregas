@@ -1,14 +1,13 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
-  ChevronLeft,
-  ChevronRight,
   ExternalLink,
   FileWarning,
+  Loader2,
   UserPlus,
   X,
 } from "lucide-react";
@@ -23,50 +22,54 @@ import {
   getDeliveryCode,
   getInitials,
 } from "@/lib/labels";
+import { mergeUniqueById, planWindowReload } from "@/lib/lazy-list";
 import type {
   AssigneeOption,
   DeliveryItem,
+  DeliveryListQuery,
   DeliverySortBy,
-  PaginatedDeliveriesResponse,
   SortDirection,
   TableColumnKey,
   UserRole,
 } from "@/lib/types";
+import { useInfiniteScroll } from "@/lib/use-infinite-scroll";
+
+const TABLE_BATCH_SIZE = 30;
 
 interface DeliveryTableProps {
   role: UserRole;
   token: string;
-  data: PaginatedDeliveriesResponse | null;
-  loading: boolean;
+  baseQuery: Omit<DeliveryListQuery, "page" | "page_size">;
+  refreshTick: number;
   assignees: AssigneeOption[];
   selectedDeliveryId: number | null;
   visibleColumns: TableColumnKey[];
   sortBy: DeliverySortBy;
   sortDir: SortDirection;
-  pageSize: number;
   onChangeSort: (field: DeliverySortBy) => void;
-  onChangePage: (page: number) => void;
-  onChangePageSize: (size: number) => void;
   onSelectDelivery: (deliveryId: number) => void;
+  onOrderedIdsChange: (ids: number[]) => void;
   onBulkUpdated: () => void;
+  onAuthExpired: () => void;
+  onError: (message: string | null) => void;
 }
 
 export function DeliveryTable({
   role,
   token,
-  data,
-  loading,
+  baseQuery,
+  refreshTick,
   assignees,
   selectedDeliveryId,
   visibleColumns,
   sortBy,
   sortDir,
-  pageSize,
   onChangeSort,
-  onChangePage,
-  onChangePageSize,
   onSelectDelivery,
+  onOrderedIdsChange,
   onBulkUpdated,
+  onAuthExpired,
+  onError,
 }: DeliveryTableProps) {
   const isAnalyst = role === "analyst";
   const activeAssignees = useMemo(
@@ -74,31 +77,224 @@ export function DeliveryTable({
     [assignees]
   );
 
+  const [items, setItems] = useState<DeliveryItem[]>([]);
+  const [total, setTotal] = useState(0);
+  const [nextPage, setNextPage] = useState(1);
+  const [loadingInitial, setLoadingInitial] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [showBackToTop, setShowBackToTop] = useState(false);
+
   const [checkedIds, setCheckedIds] = useState<number[]>([]);
   const [bulkAssigneeId, setBulkAssigneeId] = useState<string>("");
   const [bulkComment, setBulkComment] = useState("");
   const [bulkSaving, setBulkSaving] = useState(false);
   const [bulkFeedback, setBulkFeedback] = useState<string | null>(null);
 
-  const items = data?.items || [];
-  const pageItemIds = useMemo(() => items.map((d) => d.id), [items]);
-  const validCheckedIds = useMemo(
-    () => checkedIds.filter((id) => pageItemIds.includes(id)),
-    [checkedIds, pageItemIds]
+  const itemsRef = useRef(items);
+  itemsRef.current = items;
+  const totalRef = useRef(total);
+  totalRef.current = total;
+  const nextPageRef = useRef(nextPage);
+  nextPageRef.current = nextPage;
+  const loadingMoreGuardRef = useRef(false);
+  const queryCycleRef = useRef(0);
+  const prevSignatureRef = useRef<string | null>(null);
+  const prevRefreshTickRef = useRef<number>(refreshTick);
+
+  const querySignature = useMemo(
+    () => JSON.stringify(baseQuery),
+    [baseQuery]
   );
-  const orphanIdsOnPage = useMemo(
+
+  useEffect(() => {
+    const handleScroll = () => {
+      setShowBackToTop(window.scrollY > 420);
+    };
+    window.addEventListener("scroll", handleScroll, { passive: true });
+    return () => window.removeEventListener("scroll", handleScroll);
+  }, []);
+
+  useEffect(() => {
+    const isFilterChange = prevSignatureRef.current !== querySignature;
+    const isSilentRefresh =
+      !isFilterChange && prevRefreshTickRef.current !== refreshTick;
+
+    prevSignatureRef.current = querySignature;
+    prevRefreshTickRef.current = refreshTick;
+
+    const cycleId = queryCycleRef.current + 1;
+    queryCycleRef.current = cycleId;
+    loadingMoreGuardRef.current = false;
+    onError(null);
+
+    if (isFilterChange) {
+      setLoadingInitial(true);
+      setLoadingMore(false);
+      setCheckedIds([]);
+
+      void api
+        .listDeliveries(token, {
+          ...baseQuery,
+          page: 1,
+          page_size: TABLE_BATCH_SIZE,
+        })
+        .then((res) => {
+          if (queryCycleRef.current !== cycleId) {
+            return;
+          }
+          setLoadingInitial(false);
+          if (!res.ok) {
+            if (res.status === 401) {
+              onAuthExpired();
+              return;
+            }
+            onError(res.error);
+            return;
+          }
+          setItems(res.data.items);
+          setTotal(res.data.total);
+          setNextPage(2);
+        });
+      return;
+    }
+
+    if (isSilentRefresh) {
+      const reloadSpecs = planWindowReload(
+        itemsRef.current.length,
+        TABLE_BATCH_SIZE
+      );
+      void Promise.all(
+        reloadSpecs.map((spec) =>
+          api.listDeliveries(token, {
+            ...baseQuery,
+            page: spec.page,
+            page_size: spec.pageSize,
+          })
+        )
+      ).then((responses) => {
+        if (queryCycleRef.current !== cycleId) {
+          return;
+        }
+        let combined: DeliveryItem[] = [];
+        let latestTotal = totalRef.current;
+        for (const res of responses) {
+          if (!res.ok) {
+            if (res.status === 401) {
+              onAuthExpired();
+              return;
+            }
+            onError(res.error);
+            return;
+          }
+          latestTotal = res.data.total;
+          combined = mergeUniqueById(combined, res.data.items, (d) => d.id);
+        }
+        const pagesCovered = Math.max(
+          1,
+          Math.ceil(combined.length / TABLE_BATCH_SIZE)
+        );
+        setItems(combined);
+        setTotal(latestTotal);
+        setNextPage(pagesCovered + 1);
+      });
+    }
+  }, [
+    querySignature,
+    refreshTick,
+    baseQuery,
+    token,
+    onAuthExpired,
+    onError,
+  ]);
+
+  const loadMore = useCallback(async () => {
+    if (
+      loadingMoreGuardRef.current ||
+      loadingInitial ||
+      itemsRef.current.length >= totalRef.current
+    ) {
+      return;
+    }
+
+    const cycleAtStart = queryCycleRef.current;
+    const pageToFetch = Math.max(
+      nextPageRef.current,
+      Math.floor(itemsRef.current.length / TABLE_BATCH_SIZE) + 1
+    );
+
+    loadingMoreGuardRef.current = true;
+    setLoadingMore(true);
+
+    const res = await api.listDeliveries(token, {
+      ...baseQuery,
+      page: pageToFetch,
+      page_size: TABLE_BATCH_SIZE,
+    });
+
+    loadingMoreGuardRef.current = false;
+
+    if (queryCycleRef.current !== cycleAtStart) {
+      return;
+    }
+
+    setLoadingMore(false);
+    if (!res.ok) {
+      if (res.status === 401) {
+        onAuthExpired();
+        return;
+      }
+      onError(res.error);
+      return;
+    }
+
+    setItems((prev) => mergeUniqueById(prev, res.data.items, (d) => d.id));
+    setTotal(res.data.total);
+    setNextPage(pageToFetch + 1);
+  }, [baseQuery, loadingInitial, token, onAuthExpired, onError]);
+
+  const hasMore = items.length < total;
+
+  const sentinelRef = useInfiniteScroll({
+    hasMore,
+    loading: loadingInitial || loadingMore,
+    onLoadMore: loadMore,
+    rootMargin: "320px",
+  });
+
+  const loadedItemIds = useMemo(() => items.map((d) => d.id), [items]);
+
+  useEffect(() => {
+    onOrderedIdsChange(loadedItemIds);
+  }, [loadedItemIds, onOrderedIdsChange]);
+
+  useEffect(() => {
+    if (selectedDeliveryId === null || !hasMore) {
+      return;
+    }
+    const idx = loadedItemIds.indexOf(selectedDeliveryId);
+    if (idx >= 0 && idx >= loadedItemIds.length - 2) {
+      void loadMore();
+    }
+  }, [selectedDeliveryId, loadedItemIds, hasMore, loadMore]);
+
+  const loadedIdSet = useMemo(() => new Set(loadedItemIds), [loadedItemIds]);
+  const validCheckedIds = useMemo(
+    () => checkedIds.filter((id) => loadedIdSet.has(id)),
+    [checkedIds, loadedIdSet]
+  );
+  const orphanIdsLoaded = useMemo(
     () => items.filter((d) => d.needs_reassignment).map((d) => d.id),
     [items]
   );
 
-  const allOnPageChecked =
+  const allLoadedChecked =
     items.length > 0 && validCheckedIds.length === items.length;
 
-  const toggleAllOnPage = () => {
-    if (allOnPageChecked) {
+  const toggleAllLoaded = () => {
+    if (allLoadedChecked) {
       setCheckedIds([]);
     } else {
-      setCheckedIds(pageItemIds);
+      setCheckedIds(loadedItemIds);
     }
   };
 
@@ -144,7 +340,10 @@ export function DeliveryTable({
     );
   };
 
-  if (loading && !data) {
+  const stickyThClasses =
+    "lg:sticky lg:top-[41px] lg:z-10 bg-[#F9FAFB] shadow-[inset_0_-1px_0_#E5E8EC]";
+
+  if (loadingInitial && items.length === 0) {
     return (
       <div className="overflow-hidden rounded-[10px] border border-[#E5E8EC] bg-white">
         <div className="space-y-px bg-[#F6F8F9]">
@@ -156,7 +355,7 @@ export function DeliveryTable({
     );
   }
 
-  if (!data || data.items.length === 0) {
+  if (!loadingInitial && items.length === 0) {
     return (
       <div className="rounded-[10px] border border-[#E5E8EC] bg-white px-6 py-14 text-center">
         <p className="font-display text-sm font-semibold text-[#23292E]">
@@ -174,7 +373,7 @@ export function DeliveryTable({
       {isAnalyst && validCheckedIds.length > 0 && (
         <form
           onSubmit={handleBulkReassign}
-          className="flex flex-wrap items-center justify-between gap-2.5 rounded-[10px] border border-[#24262D] bg-[#0E0E10] px-3.5 py-2.5 text-xs text-white"
+          className="sticky top-13 z-20 flex flex-wrap items-center justify-between gap-2.5 rounded-[10px] border border-[#24262D] bg-[#0E0E10] px-3.5 py-2.5 text-xs text-white shadow-md lg:top-2"
         >
           <div className="flex items-center gap-2">
             <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-[#1649FF] px-1.5 text-[11px] font-semibold tabular-nums">
@@ -232,8 +431,8 @@ export function DeliveryTable({
         </form>
       )}
 
-      <div className="overflow-hidden rounded-[10px] border border-[#E5E8EC] bg-white">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E5E8EC] px-4 py-2.5 text-xs text-[#687082]">
+      <div className="rounded-[10px] border border-[#E5E8EC] bg-white">
+        <div className="sticky top-13 z-15 flex flex-wrap items-center justify-between gap-2 rounded-t-[10px] border-b border-[#E5E8EC] bg-white/95 px-4 py-2.5 text-xs text-[#687082] backdrop-blur lg:top-0">
           <div className="flex flex-wrap items-center gap-3">
             <span className="tabular-nums">
               Mostrando{" "}
@@ -242,7 +441,7 @@ export function DeliveryTable({
               </strong>{" "}
               de{" "}
               <strong className="font-semibold text-[#23292E]">
-                {data.total}
+                {total}
               </strong>{" "}
               entregas
             </span>
@@ -257,33 +456,53 @@ export function DeliveryTable({
             )}
           </div>
 
-          {isAnalyst && orphanIdsOnPage.length > 0 && validCheckedIds.length === 0 && (
-            <button
-              type="button"
-              onClick={() => setCheckedIds(orphanIdsOnPage)}
-              className="text-[11px] font-medium text-[#DC2626] hover:underline"
-            >
-              Selecionar {orphanIdsOnPage.length} sem responsável nesta página
-            </button>
-          )}
+          <div className="flex flex-wrap items-center gap-3">
+            {isAnalyst &&
+              orphanIdsLoaded.length > 0 &&
+              validCheckedIds.length === 0 && (
+                <button
+                  type="button"
+                  onClick={() => setCheckedIds(orphanIdsLoaded)}
+                  className="text-[11px] font-medium text-[#DC2626] hover:underline tabular-nums"
+                >
+                  Selecionar {orphanIdsLoaded.length} sem responsável exibidas
+                </button>
+              )}
+
+            {showBackToTop && (
+              <button
+                type="button"
+                onClick={() =>
+                  window.scrollTo({ top: 0, behavior: "smooth" })
+                }
+                className="inline-flex items-center gap-1 text-[11px] font-medium text-[#404555] hover:text-[#1649FF]"
+              >
+                <ArrowUp className="h-3 w-3" />
+                <span>Voltar ao topo</span>
+              </button>
+            )}
+          </div>
         </div>
 
-        <div className="overflow-x-auto">
+        <div className="max-lg:overflow-x-auto">
           <table className="min-w-full border-collapse text-left">
             <thead>
-              <tr className="border-b border-[#E5E8EC] bg-[#F9FAFB] text-[11px] font-medium text-[#687082]">
+              <tr className="text-[11px] font-medium text-[#687082]">
                 {isAnalyst && (
-                  <th scope="col" className="w-9 py-2.5 pl-4 pr-1">
+                  <th
+                    scope="col"
+                    className={`w-9 py-2.5 pl-4 pr-1 ${stickyThClasses}`}
+                  >
                     <input
                       type="checkbox"
-                      checked={allOnPageChecked}
-                      onChange={toggleAllOnPage}
-                      aria-label="Selecionar todas as entregas da página"
+                      checked={allLoadedChecked}
+                      onChange={toggleAllLoaded}
+                      aria-label="Selecionar todas as entregas exibidas"
                       className="h-3.5 w-3.5 rounded border-slate-300 accent-[#1649FF]"
                     />
                   </th>
                 )}
-                <th scope="col" className="w-20 px-3 py-2.5">
+                <th scope="col" className={`w-20 px-3 py-2.5 ${stickyThClasses}`}>
                   <button
                     type="button"
                     onClick={() => onChangeSort("id")}
@@ -293,11 +512,14 @@ export function DeliveryTable({
                     {renderSortIcon("id")}
                   </button>
                 </th>
-                <th scope="col" className="min-w-[260px] px-3 py-2.5">
+                <th
+                  scope="col"
+                  className={`min-w-[260px] px-3 py-2.5 ${stickyThClasses}`}
+                >
                   Entrega
                 </th>
                 {isAnalyst && showCol("client") && (
-                  <th scope="col" className="px-3 py-2.5">
+                  <th scope="col" className={`px-3 py-2.5 ${stickyThClasses}`}>
                     <button
                       type="button"
                       onClick={() => onChangeSort("client")}
@@ -309,17 +531,17 @@ export function DeliveryTable({
                   </th>
                 )}
                 {showCol("type") && (
-                  <th scope="col" className="px-3 py-2.5">
+                  <th scope="col" className={`px-3 py-2.5 ${stickyThClasses}`}>
                     Tipo
                   </th>
                 )}
                 {isAnalyst && showCol("owner") && (
-                  <th scope="col" className="px-3 py-2.5">
+                  <th scope="col" className={`px-3 py-2.5 ${stickyThClasses}`}>
                     Responsável
                   </th>
                 )}
                 {showCol("requested_date") && (
-                  <th scope="col" className="px-3 py-2.5">
+                  <th scope="col" className={`px-3 py-2.5 ${stickyThClasses}`}>
                     <button
                       type="button"
                       onClick={() => onChangeSort("requested_date")}
@@ -331,7 +553,7 @@ export function DeliveryTable({
                   </th>
                 )}
                 {showCol("due_date") && (
-                  <th scope="col" className="px-3 py-2.5">
+                  <th scope="col" className={`px-3 py-2.5 ${stickyThClasses}`}>
                     <button
                       type="button"
                       onClick={() => onChangeSort("due_date")}
@@ -343,7 +565,7 @@ export function DeliveryTable({
                   </th>
                 )}
                 {showCol("status") && (
-                  <th scope="col" className="px-3 py-2.5">
+                  <th scope="col" className={`px-3 py-2.5 ${stickyThClasses}`}>
                     <button
                       type="button"
                       onClick={() => onChangeSort("status")}
@@ -355,7 +577,10 @@ export function DeliveryTable({
                   </th>
                 )}
                 {showCol("revisions") && (
-                  <th scope="col" className="px-3 py-2.5 text-right">
+                  <th
+                    scope="col"
+                    className={`px-3 py-2.5 text-right ${stickyThClasses}`}
+                  >
                     <button
                       type="button"
                       onClick={() => onChangeSort("revisions")}
@@ -366,7 +591,10 @@ export function DeliveryTable({
                     </button>
                   </th>
                 )}
-                <th scope="col" className="w-24 py-2.5 pr-4 pl-2 text-right">
+                <th
+                  scope="col"
+                  className={`w-24 py-2.5 pr-4 pl-2 text-right ${stickyThClasses}`}
+                >
                   Ação
                 </th>
               </tr>
@@ -589,54 +817,31 @@ export function DeliveryTable({
           </table>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#E5E8EC] px-4 py-2.5 text-xs text-[#687082]">
-          <div className="flex items-center gap-2">
-            <span>Linhas:</span>
-            <select
-              aria-label="Itens por página"
-              value={String(pageSize)}
-              onChange={(e) => onChangePageSize(Number(e.target.value))}
-              className="h-7 rounded-[6px] border border-[#E5E8EC] bg-white px-2 text-xs text-[#23292E]"
-            >
-              <option value="25">25</option>
-              <option value="50">50</option>
-              <option value="100">100</option>
-            </select>
-          </div>
-
-          {data.total_pages > 1 && (
-            <div className="flex items-center gap-2">
-              <span className="tabular-nums">
-                Página{" "}
-                <strong className="font-semibold text-[#23292E]">
-                  {data.page}
-                </strong>{" "}
-                de{" "}
-                <strong className="font-semibold text-[#23292E]">
-                  {data.total_pages}
-                </strong>
+        {(hasMore || loadingMore || items.length > TABLE_BATCH_SIZE) && (
+          <div
+            ref={sentinelRef}
+            className="flex items-center justify-center rounded-b-[10px] border-t border-[#E5E8EC] bg-[#F9FAFB]/60 px-4 py-3 text-xs text-[#687082]"
+          >
+            {loadingMore ? (
+              <span className="inline-flex items-center gap-2">
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-[#1649FF]" />
+                <span>Carregando mais entregas...</span>
               </span>
+            ) : hasMore ? (
               <button
                 type="button"
-                disabled={data.page <= 1}
-                onClick={() => onChangePage(data.page - 1)}
-                className="pressable inline-flex h-7 w-7 items-center justify-center rounded-[6px] border border-[#E5E8EC] bg-white text-[#23292E] hover:bg-[#F9FAFB] disabled:opacity-40"
-                aria-label="Página anterior"
+                onClick={() => void loadMore()}
+                className="font-medium text-[#687082] hover:text-[#1649FF] tabular-nums"
               >
-                <ChevronLeft className="h-3.5 w-3.5" />
+                Carregar mais entregas ({items.length} de {total})
               </button>
-              <button
-                type="button"
-                disabled={data.page >= data.total_pages}
-                onClick={() => onChangePage(data.page + 1)}
-                className="pressable inline-flex h-7 w-7 items-center justify-center rounded-[6px] border border-[#E5E8EC] bg-white text-[#23292E] hover:bg-[#F9FAFB] disabled:opacity-40"
-                aria-label="Próxima página"
-              >
-                <ChevronRight className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          )}
-        </div>
+            ) : (
+              <span className="tabular-nums">
+                Todas as {total} entregas deste recorte foram exibidas
+              </span>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );

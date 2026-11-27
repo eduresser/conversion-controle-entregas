@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   CheckCircle2,
@@ -9,6 +9,7 @@ import {
   ExternalLink,
   FileCheck2,
   ListChecks,
+  Loader2,
   RefreshCw,
   UserPlus,
   UserX,
@@ -22,12 +23,17 @@ import {
   formatDatePtBr,
   getDeliveryCode,
 } from "@/lib/labels";
+import { mergeUniqueById, planWindowReload } from "@/lib/lazy-list";
 import type {
   AssigneeOption,
   DeliveryItem,
+  DeliveryListQuery,
   InboxSectionKey,
   UserRole,
 } from "@/lib/types";
+import { useInfiniteScroll } from "@/lib/use-infinite-scroll";
+
+const INBOX_BATCH_SIZE = 25;
 
 interface ActionInboxViewProps {
   role: UserRole;
@@ -43,18 +49,38 @@ interface ActionInboxViewProps {
   onMutated: () => void;
 }
 
+type SectionKey =
+  | "analyst-orphans"
+  | "analyst-changes"
+  | "analyst-overdue"
+  | "client-final"
+  | "client-planning";
+
 interface QueueBucket {
   items: DeliveryItem[];
   total: number;
+  nextPage: number;
+  loadingMore: boolean;
 }
 
-const EMPTY_BUCKET: QueueBucket = { items: [], total: 0 };
+function createEmptyBuckets(): Record<SectionKey, QueueBucket> {
+  return {
+    "analyst-orphans": { items: [], total: 0, nextPage: 1, loadingMore: false },
+    "analyst-changes": { items: [], total: 0, nextPage: 1, loadingMore: false },
+    "analyst-overdue": { items: [], total: 0, nextPage: 1, loadingMore: false },
+    "client-final": { items: [], total: 0, nextPage: 1, loadingMore: false },
+    "client-planning": { items: [], total: 0, nextPage: 1, loadingMore: false },
+  };
+}
 
 interface CollapsibleActionSectionProps {
-  id: string;
+  id: SectionKey;
   title: string;
   subtitle: string;
   count: number;
+  loadedCount: number;
+  loadingMore: boolean;
+  onLoadMore: (sectionId: SectionKey) => void;
   icon: React.ReactNode;
   badgeTone?: "neutral" | "danger" | "warning" | "primary";
   isOpen: boolean;
@@ -68,6 +94,9 @@ function CollapsibleActionSection({
   title,
   subtitle,
   count,
+  loadedCount,
+  loadingMore,
+  onLoadMore,
   icon,
   badgeTone = "neutral",
   isOpen,
@@ -76,6 +105,21 @@ function CollapsibleActionSection({
   children,
 }: CollapsibleActionSectionProps) {
   const panelId = `action-queue-panel-${id}`;
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const hasMore = loadedCount < count;
+
+  const handleLoadMore = useCallback(() => {
+    onLoadMore(id);
+  }, [onLoadMore, id]);
+
+  const sentinelRef = useInfiniteScroll({
+    hasMore,
+    loading: loadingMore,
+    onLoadMore: handleLoadMore,
+    rootRef: scrollRef,
+    rootMargin: "180px",
+    enabled: isOpen,
+  });
 
   const badgeClasses =
     badgeTone === "danger"
@@ -135,14 +179,40 @@ function CollapsibleActionSection({
               {toolbar}
             </div>
           )}
-          <div className="overflow-x-auto">{children}</div>
+          <div
+            ref={scrollRef}
+            className="max-h-[460px] overflow-x-auto overflow-y-auto"
+          >
+            {children}
+            {(hasMore || loadingMore) && (
+              <div
+                ref={sentinelRef}
+                className="flex items-center justify-center border-t border-[#E5E8EC] bg-[#F9FAFB]/60 px-4 py-2.5 text-xs text-[#687082]"
+              >
+                {loadingMore ? (
+                  <span className="inline-flex items-center gap-1.5">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-[#1649FF]" />
+                    <span>Carregando mais entregas...</span>
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleLoadMore}
+                    className="font-medium text-[#687082] hover:text-[#1649FF] tabular-nums"
+                  >
+                    Exibindo {loadedCount} de {count} · Carregar mais
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
         </div>
       )}
     </section>
   );
 }
 
-const SECTION_ID_TO_URL_KEY: Record<string, Exclude<InboxSectionKey, "all">> = {
+const SECTION_ID_TO_URL_KEY: Record<SectionKey, Exclude<InboxSectionKey, "all">> = {
   "analyst-orphans": "orphans",
   "analyst-changes": "changes",
   "analyst-overdue": "overdue",
@@ -150,13 +220,52 @@ const SECTION_ID_TO_URL_KEY: Record<string, Exclude<InboxSectionKey, "all">> = {
   "client-planning": "planning",
 };
 
-const URL_KEY_TO_SECTION_ID: Record<Exclude<InboxSectionKey, "all">, string> = {
+const URL_KEY_TO_SECTION_ID: Record<Exclude<InboxSectionKey, "all">, SectionKey> = {
   orphans: "analyst-orphans",
   changes: "analyst-changes",
   overdue: "analyst-overdue",
   final: "client-final",
   planning: "client-planning",
 };
+
+function buildSectionQuery(
+  sectionKey: SectionKey,
+  referenceDate: string
+): Omit<DeliveryListQuery, "page" | "page_size"> {
+  switch (sectionKey) {
+    case "analyst-orphans":
+      return {
+        needs_reassignment_only: true,
+        reference_date: referenceDate,
+      };
+    case "analyst-changes":
+      return {
+        status: "changes_requested",
+        reference_date: referenceDate,
+      };
+    case "analyst-overdue":
+      return {
+        overdue_only: true,
+        sort_by: "due_date",
+        sort_dir: "asc",
+        reference_date: referenceDate,
+      };
+    case "client-final":
+      return {
+        status: "pending_approval",
+        sort_by: "due_date",
+        sort_dir: "asc",
+        reference_date: referenceDate,
+      };
+    case "client-planning":
+      return {
+        status: "pending_planning",
+        sort_by: "due_date",
+        sort_dir: "asc",
+        reference_date: referenceDate,
+      };
+  }
+}
 
 export function ActionInboxView({
   role,
@@ -172,50 +281,45 @@ export function ActionInboxView({
   onMutated,
 }: ActionInboxViewProps) {
   const isAnalyst = role === "analyst";
-  const [loading, setLoading] = useState(true);
+  const [loadingInitial, setLoadingInitial] = useState(true);
   const [error, setError] = useState<string | null>(null);
-
-  const [awaitingBucket, setAwaitingBucket] =
-    useState<QueueBucket>(EMPTY_BUCKET);
-  const [orphanBucket, setOrphanBucket] = useState<QueueBucket>(EMPTY_BUCKET);
-  const [changesBucket, setChangesBucket] = useState<QueueBucket>(EMPTY_BUCKET);
-  const [overdueBucket, setOverdueBucket] = useState<QueueBucket>(EMPTY_BUCKET);
+  const [buckets, setBuckets] =
+    useState<Record<SectionKey, QueueBucket>>(createEmptyBuckets);
 
   const [openSections, setOpenSections] = useState<Record<string, boolean>>({});
-
   const [bulkAssigneeId, setBulkAssigneeId] = useState("");
   const [bulkBusy, setBulkBusy] = useState(false);
+
+  const bucketsRef = useRef(buckets);
+  bucketsRef.current = buckets;
+  const loadingMoreGuardRef = useRef<Record<SectionKey, boolean>>({
+    "analyst-orphans": false,
+    "analyst-changes": false,
+    "analyst-overdue": false,
+    "client-final": false,
+    "client-planning": false,
+  });
+  const cycleRef = useRef(0);
+  const prevScopeSignatureRef = useRef<string | null>(null);
+  const prevRefreshTickRef = useRef<number>(refreshTick);
+
+  const roleSectionKeys = useMemo<SectionKey[]>(
+    () =>
+      isAnalyst
+        ? ["analyst-orphans", "analyst-changes", "analyst-overdue"]
+        : ["client-final", "client-planning"],
+    [isAnalyst]
+  );
 
   const activeAssignees = useMemo(
     () => assignees.filter((a) => a.is_active),
     [assignees]
   );
 
-  const availableSectionIds = useMemo(() => {
-    if (!isAnalyst) {
-      const hasFinal = awaitingBucket.items.some(
-        (item) => item.status === "pending_approval"
-      );
-      const hasPlanning = awaitingBucket.items.some(
-        (item) => item.status === "pending_planning"
-      );
-      return [
-        ...(hasFinal ? ["client-final"] : []),
-        ...(hasPlanning ? ["client-planning"] : []),
-      ];
-    }
-    return [
-      ...(orphanBucket.total > 0 ? ["analyst-orphans"] : []),
-      ...(changesBucket.total > 0 ? ["analyst-changes"] : []),
-      ...(overdueBucket.total > 0 ? ["analyst-overdue"] : []),
-    ];
-  }, [
-    isAnalyst,
-    awaitingBucket.items,
-    orphanBucket.total,
-    changesBucket.total,
-    overdueBucket.total,
-  ]);
+  const availableSectionIds = useMemo<SectionKey[]>(
+    () => roleSectionKeys.filter((key) => buckets[key].total > 0),
+    [roleSectionKeys, buckets]
+  );
 
   useEffect(() => {
     if (!activeSection) {
@@ -236,6 +340,179 @@ export function ActionInboxView({
     }
   }, [activeSection, availableSectionIds]);
 
+  const scopeSignature = `${role}|${token}|${referenceDate}`;
+
+  useEffect(() => {
+    const isScopeChange = prevScopeSignatureRef.current !== scopeSignature;
+    const isSilentRefresh =
+      !isScopeChange && prevRefreshTickRef.current !== refreshTick;
+
+    prevScopeSignatureRef.current = scopeSignature;
+    prevRefreshTickRef.current = refreshTick;
+
+    const cycleId = cycleRef.current + 1;
+    cycleRef.current = cycleId;
+    for (const k of roleSectionKeys) {
+      loadingMoreGuardRef.current[k] = false;
+    }
+    setError(null);
+
+    if (isScopeChange) {
+      setLoadingInitial(true);
+      setBuckets(createEmptyBuckets());
+
+      void Promise.all(
+        roleSectionKeys.map(async (sectionKey) => {
+          const res = await api.listDeliveries(token, {
+            ...buildSectionQuery(sectionKey, referenceDate),
+            page: 1,
+            page_size: INBOX_BATCH_SIZE,
+          });
+          return { sectionKey, res };
+        })
+      ).then((results) => {
+        if (cycleRef.current !== cycleId) {
+          return;
+        }
+        setLoadingInitial(false);
+        const nextBuckets = createEmptyBuckets();
+        for (const { sectionKey, res } of results) {
+          if (!res.ok) {
+            setError(res.error);
+            continue;
+          }
+          nextBuckets[sectionKey] = {
+            items: res.data.items,
+            total: res.data.total,
+            nextPage: 2,
+            loadingMore: false,
+          };
+        }
+        setBuckets(nextBuckets);
+      });
+      return;
+    }
+
+    if (isSilentRefresh) {
+      const snapshot = bucketsRef.current;
+      void Promise.all(
+        roleSectionKeys.map(async (sectionKey) => {
+          const reloadSpecs = planWindowReload(
+            snapshot[sectionKey].items.length,
+            INBOX_BATCH_SIZE
+          );
+          const responses = await Promise.all(
+            reloadSpecs.map((spec) =>
+              api.listDeliveries(token, {
+                ...buildSectionQuery(sectionKey, referenceDate),
+                page: spec.page,
+                page_size: spec.pageSize,
+              })
+            )
+          );
+          return { sectionKey, responses };
+        })
+      ).then((results) => {
+        if (cycleRef.current !== cycleId) {
+          return;
+        }
+        setBuckets((prev) => {
+          const updated = { ...prev };
+          for (const { sectionKey, responses } of results) {
+            let combined: DeliveryItem[] = [];
+            let latestTotal = prev[sectionKey].total;
+            let failed = false;
+            for (const res of responses) {
+              if (!res.ok) {
+                setError(res.error);
+                failed = true;
+                break;
+              }
+              latestTotal = res.data.total;
+              combined = mergeUniqueById(combined, res.data.items, (d) => d.id);
+            }
+            if (!failed) {
+              const pagesCovered = Math.max(
+                1,
+                Math.ceil(combined.length / INBOX_BATCH_SIZE)
+              );
+              updated[sectionKey] = {
+                items: combined,
+                total: latestTotal,
+                nextPage: pagesCovered + 1,
+                loadingMore: false,
+              };
+            }
+          }
+          return updated;
+        });
+      });
+    }
+  }, [scopeSignature, refreshTick, roleSectionKeys, token, referenceDate]);
+
+  const loadMoreSection = useCallback(
+    async (sectionKey: SectionKey) => {
+      if (loadingMoreGuardRef.current[sectionKey]) {
+        return;
+      }
+      const current = bucketsRef.current[sectionKey];
+      if (
+        loadingInitial ||
+        current.loadingMore ||
+        current.items.length >= current.total
+      ) {
+        return;
+      }
+
+      const cycleAtStart = cycleRef.current;
+      const pageToFetch = Math.max(
+        current.nextPage,
+        Math.floor(current.items.length / INBOX_BATCH_SIZE) + 1
+      );
+      loadingMoreGuardRef.current[sectionKey] = true;
+
+      setBuckets((prev) => ({
+        ...prev,
+        [sectionKey]: { ...prev[sectionKey], loadingMore: true },
+      }));
+
+      const res = await api.listDeliveries(token, {
+        ...buildSectionQuery(sectionKey, referenceDate),
+        page: pageToFetch,
+        page_size: INBOX_BATCH_SIZE,
+      });
+
+      loadingMoreGuardRef.current[sectionKey] = false;
+
+      if (cycleRef.current !== cycleAtStart) {
+        return;
+      }
+
+      if (!res.ok) {
+        setError(res.error);
+        setBuckets((prev) => ({
+          ...prev,
+          [sectionKey]: { ...prev[sectionKey], loadingMore: false },
+        }));
+        return;
+      }
+
+      setBuckets((prev) => {
+        const existing = prev[sectionKey];
+        return {
+          ...prev,
+          [sectionKey]: {
+            items: mergeUniqueById(existing.items, res.data.items, (d) => d.id),
+            total: res.data.total,
+            nextPage: pageToFetch + 1,
+            loadingMore: false,
+          },
+        };
+      });
+    },
+    [loadingInitial, token, referenceDate]
+  );
+
   useEffect(() => {
     if (!onVisibleIdsChange) {
       return;
@@ -250,40 +527,36 @@ export function ActionInboxView({
         }
       }
     };
-    if (!isAnalyst) {
-      if (openSections["client-final"]) {
-        pushItems(
-          awaitingBucket.items.filter((i) => i.status === "pending_approval")
-        );
+    for (const key of roleSectionKeys) {
+      if (openSections[key]) {
+        pushItems(buckets[key].items);
       }
-      if (openSections["client-planning"]) {
-        pushItems(
-          awaitingBucket.items.filter((i) => i.status === "pending_planning")
-        );
-      }
-      if (orderedIds.length === 0) {
-        pushItems(awaitingBucket.items);
-      }
-    } else {
-      if (openSections["analyst-orphans"]) pushItems(orphanBucket.items);
-      if (openSections["analyst-changes"]) pushItems(changesBucket.items);
-      if (openSections["analyst-overdue"]) pushItems(overdueBucket.items);
-      if (orderedIds.length === 0) {
-        pushItems(orphanBucket.items);
-        pushItems(changesBucket.items);
-        pushItems(overdueBucket.items);
+    }
+    if (orderedIds.length === 0) {
+      for (const key of roleSectionKeys) {
+        pushItems(buckets[key].items);
       }
     }
     onVisibleIdsChange(orderedIds);
-  }, [
-    isAnalyst,
-    openSections,
-    awaitingBucket.items,
-    orphanBucket.items,
-    changesBucket.items,
-    overdueBucket.items,
-    onVisibleIdsChange,
-  ]);
+  }, [roleSectionKeys, openSections, buckets, onVisibleIdsChange]);
+
+  useEffect(() => {
+    if (selectedDeliveryId === null) {
+      return;
+    }
+    for (const key of roleSectionKeys) {
+      const bucket = buckets[key];
+      const idx = bucket.items.findIndex((d) => d.id === selectedDeliveryId);
+      if (
+        idx >= 0 &&
+        idx >= bucket.items.length - 2 &&
+        bucket.items.length < bucket.total
+      ) {
+        void loadMoreSection(key);
+        break;
+      }
+    }
+  }, [selectedDeliveryId, roleSectionKeys, buckets, loadMoreSection]);
 
   const syncSectionUrlFromMap = (nextMap: Record<string, boolean>) => {
     if (!onChangeSection) {
@@ -294,7 +567,10 @@ export function ActionInboxView({
       onChangeSection(null);
       return;
     }
-    if (availableSectionIds.length > 1 && openKeys.length === availableSectionIds.length) {
+    if (
+      availableSectionIds.length > 1 &&
+      openKeys.length === availableSectionIds.length
+    ) {
       onChangeSection("all");
       return;
     }
@@ -302,82 +578,17 @@ export function ActionInboxView({
     onChangeSection(firstKey || null);
   };
 
-  const toggleSection = (key: string) => {
+  const toggleSection = (key: SectionKey) => {
     const nextState = { ...openSections, [key]: !openSections[key] };
     setOpenSections(nextState);
     syncSectionUrlFromMap(nextState);
   };
 
-  const loadQueues = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-
-    if (!isAnalyst) {
-      const res = await api.listDeliveries(token, {
-        page: 1,
-        page_size: 100,
-        awaiting_client_only: true,
-        reference_date: referenceDate,
-      });
-      setLoading(false);
-      if (!res.ok) {
-        setError(res.error);
-        return;
-      }
-      setAwaitingBucket({
-        items: res.data.items,
-        total: res.data.total,
-      });
-      return;
-    }
-
-    const [orphanRes, changesRes, overdueRes] = await Promise.all([
-      api.listDeliveries(token, {
-        page: 1,
-        page_size: 100,
-        needs_reassignment_only: true,
-        reference_date: referenceDate,
-      }),
-      api.listDeliveries(token, {
-        page: 1,
-        page_size: 100,
-        status: "changes_requested",
-        reference_date: referenceDate,
-      }),
-      api.listDeliveries(token, {
-        page: 1,
-        page_size: 100,
-        overdue_only: true,
-        sort_by: "due_date",
-        sort_dir: "asc",
-        reference_date: referenceDate,
-      }),
-    ]);
-
-    setLoading(false);
-    if (!orphanRes.ok) {
-      setError(orphanRes.error);
-      return;
-    }
-    setOrphanBucket({
-      items: orphanRes.data.items,
-      total: orphanRes.data.total,
-    });
-    setChangesBucket(
-      changesRes.ok
-        ? { items: changesRes.data.items, total: changesRes.data.total }
-        : EMPTY_BUCKET
-    );
-    setOverdueBucket(
-      overdueRes.ok
-        ? { items: overdueRes.data.items, total: overdueRes.data.total }
-        : EMPTY_BUCKET
-    );
-  }, [isAnalyst, token, referenceDate]);
-
-  useEffect(() => {
-    void loadQueues();
-  }, [loadQueues, refreshTick]);
+  const orphanBucket = buckets["analyst-orphans"];
+  const changesBucket = buckets["analyst-changes"];
+  const overdueBucket = buckets["analyst-overdue"];
+  const finalBucket = buckets["client-final"];
+  const planningBucket = buckets["client-planning"];
 
   const handleBulkReassignOrphans = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -398,10 +609,12 @@ export function ActionInboxView({
     }
     setBulkAssigneeId("");
     onMutated();
-    void loadQueues();
   };
 
-  if (loading) {
+  const stickyInboxTh =
+    "sticky top-0 z-10 bg-[#F9FAFB] shadow-[inset_0_-1px_0_#E5E8EC]";
+
+  if (loadingInitial) {
     return (
       <div className="space-y-3">
         {[1, 2, 3].map((block) => (
@@ -415,19 +628,7 @@ export function ActionInboxView({
   }
 
   if (!isAnalyst) {
-    const planningQueue = awaitingBucket.items.filter(
-      (item) => item.status === "pending_planning"
-    );
-    const finalQueue = awaitingBucket.items.filter(
-      (item) => item.status === "pending_approval"
-    );
-
-    const visibleKeys = [
-      ...(finalQueue.length > 0 ? ["client-final"] : []),
-      ...(planningQueue.length > 0 ? ["client-planning"] : []),
-    ];
-
-    if (visibleKeys.length === 0) {
+    if (availableSectionIds.length === 0) {
       return (
         <div className="rounded-[10px] border border-[#E5E8EC] bg-white px-6 py-16 text-center">
           <CheckCircle2 className="mx-auto h-8 w-8 text-[#059669]" />
@@ -442,7 +643,9 @@ export function ActionInboxView({
       );
     }
 
-    const allExpanded = visibleKeys.every((key) => Boolean(openSections[key]));
+    const allExpanded = availableSectionIds.every((key) =>
+      Boolean(openSections[key])
+    );
 
     return (
       <div className="space-y-3">
@@ -457,12 +660,12 @@ export function ActionInboxView({
             Clique em uma categoria abaixo para abrir a tabela de itens
             pendentes.
           </span>
-          {visibleKeys.length > 1 && (
+          {availableSectionIds.length > 1 && (
             <button
               type="button"
               onClick={() => {
                 const nextState: Record<string, boolean> = {};
-                for (const key of visibleKeys) {
+                for (const key of availableSectionIds) {
                   nextState[key] = !allExpanded;
                 }
                 setOpenSections(nextState);
@@ -475,12 +678,15 @@ export function ActionInboxView({
           )}
         </div>
 
-        {finalQueue.length > 0 && (
+        {finalBucket.total > 0 && (
           <CollapsibleActionSection
             id="client-final"
             title="Entregas prontas para aprovação final"
             subtitle="Entregáveis concluídos aguardando sua validação ou pedido de ajuste."
-            count={finalQueue.length}
+            count={finalBucket.total}
+            loadedCount={finalBucket.items.length}
+            loadingMore={finalBucket.loadingMore}
+            onLoadMore={loadMoreSection}
             badgeTone="primary"
             icon={<FileCheck2 className="h-4 w-4 text-[#1649FF]" />}
             isOpen={Boolean(openSections["client-final"])}
@@ -488,29 +694,35 @@ export function ActionInboxView({
           >
             <table className="min-w-full border-collapse text-left">
               <thead>
-                <tr className="border-b border-[#E5E8EC] bg-[#F9FAFB] text-[11px] font-medium text-[#687082]">
-                  <th scope="col" className="w-20 px-4 py-2.5">
+                <tr className="text-[11px] font-medium text-[#687082]">
+                  <th scope="col" className={`w-20 px-4 py-2.5 ${stickyInboxTh}`}>
                     ID
                   </th>
-                  <th scope="col" className="min-w-[240px] px-3 py-2.5">
+                  <th
+                    scope="col"
+                    className={`min-w-[240px] px-3 py-2.5 ${stickyInboxTh}`}
+                  >
                     Entrega
                   </th>
-                  <th scope="col" className="px-3 py-2.5">
+                  <th scope="col" className={`px-3 py-2.5 ${stickyInboxTh}`}>
                     Tipo
                   </th>
-                  <th scope="col" className="px-3 py-2.5">
+                  <th scope="col" className={`px-3 py-2.5 ${stickyInboxTh}`}>
                     Prazo
                   </th>
-                  <th scope="col" className="px-3 py-2.5">
+                  <th scope="col" className={`px-3 py-2.5 ${stickyInboxTh}`}>
                     Entregável
                   </th>
-                  <th scope="col" className="px-4 py-2.5 text-right">
+                  <th
+                    scope="col"
+                    className={`px-4 py-2.5 text-right ${stickyInboxTh}`}
+                  >
                     Ação
                   </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E5E8EC] text-xs">
-                {finalQueue.map((item) => {
+                {finalBucket.items.map((item) => {
                   const isSelected = selectedDeliveryId === item.id;
                   return (
                     <tr
@@ -572,12 +784,15 @@ export function ActionInboxView({
           </CollapsibleActionSection>
         )}
 
-        {planningQueue.length > 0 && (
+        {planningBucket.total > 0 && (
           <CollapsibleActionSection
             id="client-planning"
             title="Planejamentos aguardando validação"
             subtitle="Pautas e escopos iniciais que precisam do seu de acordo antes da produção."
-            count={planningQueue.length}
+            count={planningBucket.total}
+            loadedCount={planningBucket.items.length}
+            loadingMore={planningBucket.loadingMore}
+            onLoadMore={loadMoreSection}
             badgeTone="warning"
             icon={<ListChecks className="h-4 w-4 text-[#D97706]" />}
             isOpen={Boolean(openSections["client-planning"])}
@@ -585,29 +800,35 @@ export function ActionInboxView({
           >
             <table className="min-w-full border-collapse text-left">
               <thead>
-                <tr className="border-b border-[#E5E8EC] bg-[#F9FAFB] text-[11px] font-medium text-[#687082]">
-                  <th scope="col" className="w-20 px-4 py-2.5">
+                <tr className="text-[11px] font-medium text-[#687082]">
+                  <th scope="col" className={`w-20 px-4 py-2.5 ${stickyInboxTh}`}>
                     ID
                   </th>
-                  <th scope="col" className="min-w-[240px] px-3 py-2.5">
+                  <th
+                    scope="col"
+                    className={`min-w-[240px] px-3 py-2.5 ${stickyInboxTh}`}
+                  >
                     Entrega
                   </th>
-                  <th scope="col" className="px-3 py-2.5">
+                  <th scope="col" className={`px-3 py-2.5 ${stickyInboxTh}`}>
                     Tipo
                   </th>
-                  <th scope="col" className="px-3 py-2.5">
+                  <th scope="col" className={`px-3 py-2.5 ${stickyInboxTh}`}>
                     Solicitação
                   </th>
-                  <th scope="col" className="px-3 py-2.5">
+                  <th scope="col" className={`px-3 py-2.5 ${stickyInboxTh}`}>
                     Prazo previsto
                   </th>
-                  <th scope="col" className="px-4 py-2.5 text-right">
+                  <th
+                    scope="col"
+                    className={`px-4 py-2.5 text-right ${stickyInboxTh}`}
+                  >
                     Ação
                   </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E5E8EC] text-xs">
-                {planningQueue.map((item) => {
+                {planningBucket.items.map((item) => {
                   const isSelected = selectedDeliveryId === item.id;
                   return (
                     <tr
@@ -657,13 +878,7 @@ export function ActionInboxView({
     );
   }
 
-  const analystSectionKeys = [
-    ...(orphanBucket.total > 0 ? ["analyst-orphans"] : []),
-    ...(changesBucket.total > 0 ? ["analyst-changes"] : []),
-    ...(overdueBucket.total > 0 ? ["analyst-overdue"] : []),
-  ];
-
-  if (analystSectionKeys.length === 0) {
+  if (availableSectionIds.length === 0) {
     return (
       <div className="rounded-[10px] border border-[#E5E8EC] bg-white px-6 py-16 text-center">
         <CheckCircle2 className="mx-auto h-8 w-8 text-[#059669]" />
@@ -678,7 +893,7 @@ export function ActionInboxView({
     );
   }
 
-  const allAnalystExpanded = analystSectionKeys.every((key) =>
+  const allAnalystExpanded = availableSectionIds.every((key) =>
     Boolean(openSections[key])
   );
 
@@ -695,12 +910,12 @@ export function ActionInboxView({
           Clique em uma frente de ação para expandir a respectiva tabela de
           entregas.
         </span>
-        {analystSectionKeys.length > 1 && (
+        {availableSectionIds.length > 1 && (
           <button
             type="button"
             onClick={() => {
               const nextState: Record<string, boolean> = {};
-              for (const key of analystSectionKeys) {
+              for (const key of availableSectionIds) {
                 nextState[key] = !allAnalystExpanded;
               }
               setOpenSections(nextState);
@@ -719,6 +934,9 @@ export function ActionInboxView({
           title="Sem responsável ativo"
           subtitle="Entregas abertas sem analista alocado ou vinculadas a profissional desligado."
           count={orphanBucket.total}
+          loadedCount={orphanBucket.items.length}
+          loadingMore={orphanBucket.loadingMore}
+          onLoadMore={loadMoreSection}
           badgeTone="danger"
           icon={<UserX className="h-4 w-4 text-[#DC2626]" />}
           isOpen={Boolean(openSections["analyst-orphans"])}
@@ -728,22 +946,26 @@ export function ActionInboxView({
               onSubmit={handleBulkReassignOrphans}
               className="flex flex-wrap items-center justify-between gap-2"
             >
-              <span className="text-xs text-[#404555]">
+              <span className="text-xs text-[#404555] tabular-nums">
                 Redistribuir as{" "}
-                <strong className="font-semibold text-[#23292E] tabular-nums">
+                <strong className="font-semibold text-[#23292E]">
                   {orphanBucket.items.length}
                 </strong>{" "}
-                entregas listadas de uma só vez:
+                entregas exibidas
+                {orphanBucket.total > orphanBucket.items.length
+                  ? ` (de ${orphanBucket.total})`
+                  : ""}{" "}
+                de uma só vez:
               </span>
               <div className="flex flex-wrap items-center gap-2">
                 <select
                   required
-                  aria-label="Escolher analista para assumir todas as órfãs"
+                  aria-label="Escolher analista para assumir entregas exibidas"
                   value={bulkAssigneeId}
                   onChange={(e) => setBulkAssigneeId(e.target.value)}
                   className="h-8 rounded-[6px] border border-[#E5E8EC] bg-white px-2.5 text-xs text-[#23292E] focus:border-[#1649FF] focus:outline-none"
                 >
-                  <option value="">Redistribuir todas para...</option>
+                  <option value="">Redistribuir exibidas para...</option>
                   {activeAssignees.map((a) => (
                     <option key={a.id} value={String(a.id)}>
                       {a.name} {a.squad_name ? `· ${a.squad_name}` : ""}
@@ -756,7 +978,9 @@ export function ActionInboxView({
                   className="pressable inline-flex h-8 items-center gap-1.5 rounded-[6px] bg-[#1649FF] px-3 text-xs font-semibold text-white hover:bg-[#123CE0] disabled:opacity-50"
                 >
                   <UserPlus className="h-3.5 w-3.5" />
-                  {bulkBusy ? "Redistribuindo..." : "Redistribuir lote"}
+                  {bulkBusy
+                    ? "Redistribuindo..."
+                    : `Redistribuir (${orphanBucket.items.length})`}
                 </button>
               </div>
             </form>
@@ -764,26 +988,32 @@ export function ActionInboxView({
         >
           <table className="min-w-full border-collapse text-left">
             <thead>
-              <tr className="border-b border-[#E5E8EC] bg-[#F9FAFB] text-[11px] font-medium text-[#687082]">
-                <th scope="col" className="w-20 px-4 py-2.5">
+              <tr className="text-[11px] font-medium text-[#687082]">
+                <th scope="col" className={`w-20 px-4 py-2.5 ${stickyInboxTh}`}>
                   ID
                 </th>
-                <th scope="col" className="min-w-[230px] px-3 py-2.5">
+                <th
+                  scope="col"
+                  className={`min-w-[230px] px-3 py-2.5 ${stickyInboxTh}`}
+                >
                   Entrega
                 </th>
-                <th scope="col" className="px-3 py-2.5">
+                <th scope="col" className={`px-3 py-2.5 ${stickyInboxTh}`}>
                   Cliente
                 </th>
-                <th scope="col" className="px-3 py-2.5">
+                <th scope="col" className={`px-3 py-2.5 ${stickyInboxTh}`}>
                   Etapa
                 </th>
-                <th scope="col" className="px-3 py-2.5">
+                <th scope="col" className={`px-3 py-2.5 ${stickyInboxTh}`}>
                   Vínculo atual
                 </th>
-                <th scope="col" className="px-3 py-2.5">
+                <th scope="col" className={`px-3 py-2.5 ${stickyInboxTh}`}>
                   Prazo &amp; SLA
                 </th>
-                <th scope="col" className="px-4 py-2.5 text-right">
+                <th
+                  scope="col"
+                  className={`px-4 py-2.5 text-right ${stickyInboxTh}`}
+                >
                   Ação
                 </th>
               </tr>
@@ -861,6 +1091,9 @@ export function ActionInboxView({
           title="Ajustes solicitados pelo cliente"
           subtitle="Planejamentos ou entregáveis devolvidos com comentários para revisão da equipe."
           count={changesBucket.total}
+          loadedCount={changesBucket.items.length}
+          loadingMore={changesBucket.loadingMore}
+          onLoadMore={loadMoreSection}
           badgeTone="warning"
           icon={<RefreshCw className="h-4 w-4 text-[#D97706]" />}
           isOpen={Boolean(openSections["analyst-changes"])}
@@ -868,26 +1101,32 @@ export function ActionInboxView({
         >
           <table className="min-w-full border-collapse text-left">
             <thead>
-              <tr className="border-b border-[#E5E8EC] bg-[#F9FAFB] text-[11px] font-medium text-[#687082]">
-                <th scope="col" className="w-20 px-4 py-2.5">
+              <tr className="text-[11px] font-medium text-[#687082]">
+                <th scope="col" className={`w-20 px-4 py-2.5 ${stickyInboxTh}`}>
                   ID
                 </th>
-                <th scope="col" className="min-w-[230px] px-3 py-2.5">
+                <th
+                  scope="col"
+                  className={`min-w-[230px] px-3 py-2.5 ${stickyInboxTh}`}
+                >
                   Entrega
                 </th>
-                <th scope="col" className="px-3 py-2.5">
+                <th scope="col" className={`px-3 py-2.5 ${stickyInboxTh}`}>
                   Cliente
                 </th>
-                <th scope="col" className="px-3 py-2.5">
+                <th scope="col" className={`px-3 py-2.5 ${stickyInboxTh}`}>
                   Escopo do ajuste
                 </th>
-                <th scope="col" className="px-3 py-2.5">
+                <th scope="col" className={`px-3 py-2.5 ${stickyInboxTh}`}>
                   Responsável
                 </th>
-                <th scope="col" className="px-3 py-2.5">
+                <th scope="col" className={`px-3 py-2.5 ${stickyInboxTh}`}>
                   Prazo &amp; SLA
                 </th>
-                <th scope="col" className="px-4 py-2.5 text-right">
+                <th
+                  scope="col"
+                  className={`px-4 py-2.5 text-right ${stickyInboxTh}`}
+                >
                   Ação
                 </th>
               </tr>
@@ -963,6 +1202,9 @@ export function ActionInboxView({
           title="Entregas abertas em atraso"
           subtitle="Demandas ainda não concluídas cujo prazo já venceu na data de referência."
           count={overdueBucket.total}
+          loadedCount={overdueBucket.items.length}
+          loadingMore={overdueBucket.loadingMore}
+          onLoadMore={loadMoreSection}
           badgeTone="danger"
           icon={<Clock className="h-4 w-4 text-[#DC2626]" />}
           isOpen={Boolean(openSections["analyst-overdue"])}
@@ -970,26 +1212,32 @@ export function ActionInboxView({
         >
           <table className="min-w-full border-collapse text-left">
             <thead>
-              <tr className="border-b border-[#E5E8EC] bg-[#F9FAFB] text-[11px] font-medium text-[#687082]">
-                <th scope="col" className="w-20 px-4 py-2.5">
+              <tr className="text-[11px] font-medium text-[#687082]">
+                <th scope="col" className={`w-20 px-4 py-2.5 ${stickyInboxTh}`}>
                   ID
                 </th>
-                <th scope="col" className="min-w-[230px] px-3 py-2.5">
+                <th
+                  scope="col"
+                  className={`min-w-[230px] px-3 py-2.5 ${stickyInboxTh}`}
+                >
                   Entrega
                 </th>
-                <th scope="col" className="px-3 py-2.5">
+                <th scope="col" className={`px-3 py-2.5 ${stickyInboxTh}`}>
                   Cliente
                 </th>
-                <th scope="col" className="px-3 py-2.5">
+                <th scope="col" className={`px-3 py-2.5 ${stickyInboxTh}`}>
                   Etapa
                 </th>
-                <th scope="col" className="px-3 py-2.5">
+                <th scope="col" className={`px-3 py-2.5 ${stickyInboxTh}`}>
                   Responsável
                 </th>
-                <th scope="col" className="px-3 py-2.5">
+                <th scope="col" className={`px-3 py-2.5 ${stickyInboxTh}`}>
                   Prazo &amp; Atraso
                 </th>
-                <th scope="col" className="px-4 py-2.5 text-right">
+                <th
+                  scope="col"
+                  className={`px-4 py-2.5 text-right ${stickyInboxTh}`}
+                >
                   Ação
                 </th>
               </tr>

@@ -1,7 +1,8 @@
 "use client";
 
-import React from "react";
-import { ArrowUpRight, Database, RotateCcw, X } from "lucide-react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ArrowUpRight, Database, Loader2, RotateCcw, X } from "lucide-react";
+import { api } from "@/lib/api";
 import {
   DELIVERY_TYPE_LABELS,
   QUALITY_FLAG_METADATA,
@@ -9,14 +10,20 @@ import {
   STATUS_LABELS,
   formatYearMonthPtBr,
 } from "@/lib/labels";
+import { mergeUniqueById, planWindowReload } from "@/lib/lazy-list";
 import type {
+  ClientSummaryItem,
+  DashboardSummaryQuery,
   DashboardSummaryResponse,
   DeliverySortBy,
   MetadataResponse,
   SortDirection,
   UserRole,
 } from "@/lib/types";
+import { useInfiniteScroll } from "@/lib/use-infinite-scroll";
 import type { FilterValues } from "@/lib/url-state";
+
+const CLIENTS_BATCH_SIZE = 10;
 
 export interface InsightJumpTarget {
   filters: Partial<FilterValues>;
@@ -26,6 +33,9 @@ export interface InsightJumpTarget {
 
 interface InsightsViewProps {
   role: UserRole;
+  token: string;
+  scopeQuery: DashboardSummaryQuery;
+  refreshTick: number;
   summary: DashboardSummaryResponse | null;
   metadata: MetadataResponse | null;
   activeFilters: FilterValues;
@@ -35,8 +45,365 @@ interface InsightsViewProps {
   onJumpToDeliveries: (target: InsightJumpTarget) => void;
 }
 
+interface LazyClientsCardProps {
+  token: string;
+  scopeQuery: DashboardSummaryQuery;
+  refreshTick: number;
+  fallbackItems: ClientSummaryItem[];
+  onJumpToDeliveries: (target: InsightJumpTarget) => void;
+}
+
+function LazyClientsCard({
+  token,
+  scopeQuery,
+  refreshTick,
+  fallbackItems,
+  onJumpToDeliveries,
+}: LazyClientsCardProps) {
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const [items, setItems] = useState<ClientSummaryItem[]>(fallbackItems);
+  const [total, setTotal] = useState<number>(fallbackItems.length);
+  const [nextPage, setNextPage] = useState<number>(1);
+  const [loadingInitial, setLoadingInitial] = useState<boolean>(true);
+  const [loadingMore, setLoadingMore] = useState<boolean>(false);
+
+  const itemsRef = useRef(items);
+  itemsRef.current = items;
+  const totalRef = useRef(total);
+  totalRef.current = total;
+  const nextPageRef = useRef(nextPage);
+  nextPageRef.current = nextPage;
+  const loadingMoreGuardRef = useRef(false);
+  const cycleRef = useRef(0);
+  const prevSignatureRef = useRef<string | null>(null);
+  const prevRefreshTickRef = useRef<number>(refreshTick);
+
+  const scopeSignature = useMemo(
+    () => JSON.stringify(scopeQuery),
+    [scopeQuery]
+  );
+
+  useEffect(() => {
+    const isScopeChange = prevSignatureRef.current !== scopeSignature;
+    const isSilentRefresh =
+      !isScopeChange && prevRefreshTickRef.current !== refreshTick;
+
+    prevSignatureRef.current = scopeSignature;
+    prevRefreshTickRef.current = refreshTick;
+
+    const cycleId = cycleRef.current + 1;
+    cycleRef.current = cycleId;
+    loadingMoreGuardRef.current = false;
+
+    if (isScopeChange) {
+      setLoadingInitial(true);
+      setLoadingMore(false);
+      if (scrollRef.current) {
+        scrollRef.current.scrollTop = 0;
+      }
+
+      void api
+        .listDashboardClients(token, {
+          ...scopeQuery,
+          page: 1,
+          page_size: CLIENTS_BATCH_SIZE,
+        })
+        .then((res) => {
+          if (cycleRef.current !== cycleId) {
+            return;
+          }
+          setLoadingInitial(false);
+          if (!res.ok) {
+            return;
+          }
+          setItems(res.data.items);
+          setTotal(res.data.total);
+          setNextPage(2);
+        });
+      return;
+    }
+
+    if (isSilentRefresh) {
+      const reloadSpecs = planWindowReload(
+        itemsRef.current.length,
+        CLIENTS_BATCH_SIZE,
+        100
+      );
+      void Promise.all(
+        reloadSpecs.map((spec) =>
+          api.listDashboardClients(token, {
+            ...scopeQuery,
+            page: spec.page,
+            page_size: spec.pageSize,
+          })
+        )
+      ).then((responses) => {
+        if (cycleRef.current !== cycleId) {
+          return;
+        }
+        let combined: ClientSummaryItem[] = [];
+        let latestTotal = totalRef.current;
+        for (const res of responses) {
+          if (!res.ok) {
+            return;
+          }
+          latestTotal = res.data.total;
+          combined = mergeUniqueById(combined, res.data.items, (c) => c.client_id);
+        }
+        const pagesCovered = Math.max(
+          1,
+          Math.ceil(combined.length / CLIENTS_BATCH_SIZE)
+        );
+        setItems(combined);
+        setTotal(latestTotal);
+        setNextPage(pagesCovered + 1);
+      });
+    }
+  }, [scopeSignature, refreshTick, scopeQuery, token]);
+
+  const loadMore = useCallback(async () => {
+    if (
+      loadingMoreGuardRef.current ||
+      loadingInitial ||
+      itemsRef.current.length >= totalRef.current
+    ) {
+      return;
+    }
+
+    const cycleAtStart = cycleRef.current;
+    const pageToFetch = Math.max(
+      nextPageRef.current,
+      Math.floor(itemsRef.current.length / CLIENTS_BATCH_SIZE) + 1
+    );
+    loadingMoreGuardRef.current = true;
+    setLoadingMore(true);
+
+    const res = await api.listDashboardClients(token, {
+      ...scopeQuery,
+      page: pageToFetch,
+      page_size: CLIENTS_BATCH_SIZE,
+    });
+
+    loadingMoreGuardRef.current = false;
+
+    if (cycleRef.current !== cycleAtStart) {
+      return;
+    }
+    setLoadingMore(false);
+    if (!res.ok) {
+      return;
+    }
+
+    setItems((prev) =>
+      mergeUniqueById(prev, res.data.items, (c) => c.client_id)
+    );
+    setTotal(res.data.total);
+    setNextPage(pageToFetch + 1);
+  }, [loadingInitial, scopeQuery, token]);
+
+  const hasMore = items.length < total;
+
+  const sentinelRef = useInfiniteScroll({
+    hasMore,
+    loading: loadingInitial || loadingMore,
+    onLoadMore: loadMore,
+    rootRef: scrollRef,
+    rootMargin: "140px",
+  });
+
+  const stickyHeaderClass =
+    "sticky top-0 z-10 bg-white pb-2 shadow-[inset_0_-1px_0_#E5E8EC]";
+
+  return (
+    <section className="flex flex-col rounded-[10px] border border-[#E5E8EC] bg-white p-5 lg:col-span-7">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <h2 className="font-display text-sm font-semibold text-[#23292E]">
+            Clientes com maior atenção operacional
+          </h2>
+          <p className="text-xs text-[#687082]">
+            Ordenados por entregas vencidas em aberto e pendências de validação
+          </p>
+        </div>
+        {!loadingInitial && total > 0 && (
+          <span className="rounded-full bg-[#F6F8F9] px-2.5 py-0.5 text-[11px] font-medium text-[#687082] tabular-nums ring-1 ring-[#E5E8EC]">
+            {items.length} de {total} clientes
+          </span>
+        )}
+      </div>
+
+      {loadingInitial && items.length === 0 ? (
+        <div className="mt-4 space-y-2">
+          {[1, 2, 3, 4, 5].map((r) => (
+            <div
+              key={r}
+              className="h-9 animate-pulse rounded-[6px] bg-[#F6F8F9]"
+            />
+          ))}
+        </div>
+      ) : items.length === 0 ? (
+        <p className="py-10 text-center text-xs text-[#8B93A4]">
+          Nenhum cliente com entregas para o recorte atual.
+        </p>
+      ) : (
+        <div
+          ref={scrollRef}
+          className="mt-4 max-h-[300px] overflow-x-auto overflow-y-auto pr-1"
+        >
+          <table className="min-w-full text-left text-xs">
+            <thead>
+              <tr className="text-[11px] font-medium text-[#687082]">
+                <th className={`font-medium ${stickyHeaderClass}`}>Cliente</th>
+                <th className={`text-right font-medium ${stickyHeaderClass}`}>
+                  Em aberto
+                </th>
+                <th className={`text-right font-medium ${stickyHeaderClass}`}>
+                  Em atraso
+                </th>
+                <th className={`text-right font-medium ${stickyHeaderClass}`}>
+                  Aguard. cliente
+                </th>
+                <th className={`text-right font-medium ${stickyHeaderClass}`}>
+                  % no prazo
+                </th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#E5E8EC] tabular-nums">
+              {items.map((client) => {
+                const clientKey = String(client.client_id);
+                return (
+                  <tr
+                    key={client.client_id}
+                    onClick={() =>
+                      onJumpToDeliveries({
+                        filters: { clientId: clientKey, quickFilter: "all" },
+                        sortBy: "priority",
+                        sortDir: "asc",
+                      })
+                    }
+                    className="cursor-pointer hover:bg-[#F9FAFB]"
+                  >
+                    <td className="py-2.5 font-medium text-[#23292E]">
+                      {client.client_name}
+                    </td>
+                    <td className="py-2.5 text-right text-[#404555]">
+                      {client.open_deliveries > 0 ? (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onJumpToDeliveries({
+                              filters: {
+                                clientId: clientKey,
+                                quickFilter: "open",
+                                status: "",
+                              },
+                              sortBy: "due_date",
+                              sortDir: "asc",
+                            });
+                          }}
+                          className="hover:text-[#1649FF] hover:underline"
+                        >
+                          {client.open_deliveries}
+                        </button>
+                      ) : (
+                        client.open_deliveries
+                      )}
+                    </td>
+                    <td
+                      className={`py-2.5 text-right font-medium ${
+                        client.currently_overdue > 0
+                          ? "text-[#DC2626]"
+                          : "text-[#8B93A4]"
+                      }`}
+                    >
+                      {client.currently_overdue > 0 ? (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onJumpToDeliveries({
+                              filters: {
+                                clientId: clientKey,
+                                quickFilter: "overdue",
+                                status: "",
+                              },
+                              sortBy: "due_date",
+                              sortDir: "asc",
+                            });
+                          }}
+                          className="hover:underline"
+                        >
+                          {client.currently_overdue}
+                        </button>
+                      ) : (
+                        client.currently_overdue
+                      )}
+                    </td>
+                    <td className="py-2.5 text-right text-[#404555]">
+                      {client.awaiting_client_action > 0 ? (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onJumpToDeliveries({
+                              filters: {
+                                clientId: clientKey,
+                                quickFilter: "awaiting_client",
+                                status: "",
+                              },
+                              sortBy: "due_date",
+                              sortDir: "asc",
+                            });
+                          }}
+                          className="hover:text-[#1649FF] hover:underline"
+                        >
+                          {client.awaiting_client_action}
+                        </button>
+                      ) : (
+                        client.awaiting_client_action
+                      )}
+                    </td>
+                    <td className="py-2.5 text-right text-[#687082]">
+                      {client.on_time_rate_pct !== null
+                        ? `${client.on_time_rate_pct}%`
+                        : "—"}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+
+          {(hasMore || loadingMore) && (
+            <div ref={sentinelRef} className="py-2.5 text-center text-[11px] text-[#687082]">
+              {loadingMore ? (
+                <span className="inline-flex items-center gap-1.5">
+                  <Loader2 className="h-3 w-3 animate-spin text-[#1649FF]" />
+                  <span>Carregando mais clientes...</span>
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void loadMore()}
+                  className="font-medium text-[#687082] hover:text-[#1649FF] tabular-nums"
+                >
+                  Carregar mais clientes ({items.length} de {total})
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
+
 export function InsightsView({
   role,
+  token,
+  scopeQuery,
+  refreshTick,
   summary,
   metadata,
   activeFilters,
@@ -809,136 +1176,13 @@ export function InsightsView({
 
       {isAnalyst && (
         <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-          <section className="rounded-[10px] border border-[#E5E8EC] bg-white p-5 lg:col-span-7">
-            <h2 className="font-display text-sm font-semibold text-[#23292E]">
-              Clientes com maior atenção operacional
-            </h2>
-            <p className="text-xs text-[#687082]">
-              Ordenados por entregas vencidas em aberto e pendências de
-              validação
-            </p>
-
-            <div className="mt-4 overflow-x-auto">
-              <table className="min-w-full text-left text-xs">
-                <thead>
-                  <tr className="border-b border-[#E5E8EC] text-[11px] font-medium text-[#687082]">
-                    <th className="pb-2 font-medium">Cliente</th>
-                    <th className="pb-2 text-right font-medium">Em aberto</th>
-                    <th className="pb-2 text-right font-medium">Em atraso</th>
-                    <th className="pb-2 text-right font-medium">
-                      Aguard. cliente
-                    </th>
-                    <th className="pb-2 text-right font-medium">% no prazo</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#E5E8EC] tabular-nums">
-                  {summary.top_clients.map((client) => {
-                    const clientKey = String(client.client_id);
-                    return (
-                      <tr
-                        key={client.client_id}
-                        onClick={() =>
-                          onJumpToDeliveries({
-                            filters: { clientId: clientKey, quickFilter: "all" },
-                            sortBy: "priority",
-                            sortDir: "asc",
-                          })
-                        }
-                        className="cursor-pointer hover:bg-[#F9FAFB]"
-                      >
-                        <td className="py-2.5 font-medium text-[#23292E]">
-                          {client.client_name}
-                        </td>
-                        <td className="py-2.5 text-right text-[#404555]">
-                          {client.open_deliveries > 0 ? (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onJumpToDeliveries({
-                                  filters: {
-                                    clientId: clientKey,
-                                    quickFilter: "open",
-                                    status: "",
-                                  },
-                                  sortBy: "due_date",
-                                  sortDir: "asc",
-                                });
-                              }}
-                              className="hover:text-[#1649FF] hover:underline"
-                            >
-                              {client.open_deliveries}
-                            </button>
-                          ) : (
-                            client.open_deliveries
-                          )}
-                        </td>
-                        <td
-                          className={`py-2.5 text-right font-medium ${
-                            client.currently_overdue > 0
-                              ? "text-[#DC2626]"
-                              : "text-[#8B93A4]"
-                          }`}
-                        >
-                          {client.currently_overdue > 0 ? (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onJumpToDeliveries({
-                                  filters: {
-                                    clientId: clientKey,
-                                    quickFilter: "overdue",
-                                    status: "",
-                                  },
-                                  sortBy: "due_date",
-                                  sortDir: "asc",
-                                });
-                              }}
-                              className="hover:underline"
-                            >
-                              {client.currently_overdue}
-                            </button>
-                          ) : (
-                            client.currently_overdue
-                          )}
-                        </td>
-                        <td className="py-2.5 text-right text-[#404555]">
-                          {client.awaiting_client_action > 0 ? (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onJumpToDeliveries({
-                                  filters: {
-                                    clientId: clientKey,
-                                    quickFilter: "awaiting_client",
-                                    status: "",
-                                  },
-                                  sortBy: "due_date",
-                                  sortDir: "asc",
-                                });
-                              }}
-                              className="hover:text-[#1649FF] hover:underline"
-                            >
-                              {client.awaiting_client_action}
-                            </button>
-                          ) : (
-                            client.awaiting_client_action
-                          )}
-                        </td>
-                        <td className="py-2.5 text-right text-[#687082]">
-                          {client.on_time_rate_pct !== null
-                            ? `${client.on_time_rate_pct}%`
-                            : "—"}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          </section>
+          <LazyClientsCard
+            token={token}
+            scopeQuery={scopeQuery}
+            refreshTick={refreshTick}
+            fallbackItems={summary.top_clients}
+            onJumpToDeliveries={onJumpToDeliveries}
+          />
 
           <section className="rounded-[10px] border border-[#E5E8EC] bg-white p-5 lg:col-span-5">
             <div className="flex items-start justify-between gap-3">

@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { UserProfile } from "../types";
+import {
+  mergeUniqueById,
+  planWindowReload,
+  resolveKanbanDrawerSelection,
+} from "../lazy-list";
+import type { DeliveryItem, DeliveryStatus, UserProfile } from "../types";
 import {
   buildLoginRedirectUrl,
   parseWorkspaceUrlState,
@@ -28,6 +33,41 @@ const CLIENT_USER: UserProfile = {
   client_name: "Grupo Vértice Saúde",
   assignee_id: null,
 };
+
+function stubDelivery(id: number, status: DeliveryStatus, title = `Item ${id}`): DeliveryItem {
+  return {
+    id,
+    legacy_id: id,
+    client_id: 12,
+    client_name: "Grupo Vértice Saúde",
+    squad_id: 1,
+    squad_name: "Squad Azul",
+    assignee_id: 7,
+    assignee_name: "Ana",
+    assignee_is_active: true,
+    delivery_type: "content",
+    raw_subtype: null,
+    title,
+    requested_date: "2026-10-01",
+    due_date: "2026-10-15",
+    delivered_date: null,
+    status,
+    planning_approval_status: "approved",
+    final_approval_status: "pending",
+    revision_count: 0,
+    delivery_url: null,
+    delivery_reference: null,
+    notes: null,
+    quality_flags: [],
+    is_currently_overdue: false,
+    is_delivered_late: false,
+    days_overdue: 0,
+    historical_delay_days: 0,
+    needs_reassignment: false,
+    created_at: "2026-10-01T10:00:00Z",
+    updated_at: "2026-10-01T10:00:00Z",
+  };
+}
 
 test("sanitizeInternalPath blocks external URLs, protocol-relative URLs, and login loops", () => {
   assert.equal(sanitizeInternalPath("https://attacker.org/phish"), "/");
@@ -87,7 +127,7 @@ test("inbox section sanitization keeps role-valid sections and drops incompatibl
   );
 });
 
-test("serializeWorkspaceUrl omits default and evaluation-only parameters while preserving Insights drill-down context", () => {
+test("serializeWorkspaceUrl strips legacy pagination params while preserving Insights drill-down context", () => {
   const noisyDefaults = new URLSearchParams(
     "view=deliveries&layout=table&filter=all&sort=priority&dir=asc&page=1&size=25&ref_date=2026-10-31"
   );
@@ -97,7 +137,7 @@ test("serializeWorkspaceUrl omits default and evaluation-only parameters while p
   );
 
   const drilldownParams = new URLSearchParams(
-    "squad=none&month=2026-09&filter=delivered_late&sort=revisions&dir=desc&page=2&size=50&from=insights&ref_date=today"
+    "squad=none&month=2026-09&filter=delivered_late&sort=revisions&dir=desc&page=3&size=100&from=insights&ref_date=today"
   );
   const parsed = parseWorkspaceUrlState(drilldownParams, ANALYST_USER);
   assert.equal(parsed.filters.squadId, "none");
@@ -105,12 +145,10 @@ test("serializeWorkspaceUrl omits default and evaluation-only parameters while p
   assert.equal(parsed.filters.quickFilter, "delivered_late");
   assert.equal(parsed.sortBy, "revisions");
   assert.equal(parsed.sortDir, "desc");
-  assert.equal(parsed.page, 2);
-  assert.equal(parsed.pageSize, 50);
   assert.equal(parsed.fromView, "insights");
   assert.equal(
     serializeWorkspaceUrl(parsed),
-    "/?squad=none&month=2026-09&filter=delivered_late&sort=revisions&dir=desc&page=2&size=50&from=insights"
+    "/?squad=none&month=2026-09&filter=delivered_late&sort=revisions&dir=desc&from=insights"
   );
 });
 
@@ -132,4 +170,77 @@ test("sanitizeInternalPath sanitizes return 'from' query on /deliveries/[id] for
     sanitizeInternalPath(rawReturn, CLIENT_USER),
     "/deliveries/108?from=%2F%3Ftype%3Dreport"
   );
+});
+
+test("mergeUniqueById deduplicates shifted items across lazy-load batches and updates edited fields in place", () => {
+  const batch1 = [
+    stubDelivery(10, "in_production", "Original 10"),
+    stubDelivery(11, "in_production", "Original 11"),
+  ];
+  const batch2WithOverlap = [
+    stubDelivery(11, "in_production", "Updated 11"),
+    stubDelivery(12, "in_production", "Fresh 12"),
+  ];
+  const merged = mergeUniqueById(batch1, batch2WithOverlap, (d) => d.id);
+  assert.deepEqual(
+    merged.map((d) => [d.id, d.title]),
+    [
+      [10, "Original 10"],
+      [11, "Updated 11"],
+      [12, "Fresh 12"],
+    ]
+  );
+});
+
+test("planWindowReload builds contiguous API chunks without exceeding backend max page_size", () => {
+  assert.deepEqual(planWindowReload(0, 30, 200), [{ page: 1, pageSize: 30 }]);
+  assert.deepEqual(planWindowReload(90, 30, 200), [{ page: 1, pageSize: 90 }]);
+  assert.deepEqual(planWindowReload(240, 30, 200), [
+    { page: 1, pageSize: 120 },
+    { page: 2, pageSize: 120 },
+  ]);
+  assert.deepEqual(planWindowReload(450, 30, 200), [
+    { page: 1, pageSize: 150 },
+    { page: 2, pageSize: 150 },
+    { page: 3, pageSize: 150 },
+  ]);
+});
+
+test("resolveKanbanDrawerSelection isolates navigation to the active column and prefetches near the column end", () => {
+  const columns = {
+    pending_planning: { items: [stubDelivery(1, "pending_planning")], total: 1 },
+    in_production: {
+      items: [
+        stubDelivery(21, "in_production"),
+        stubDelivery(22, "in_production"),
+        stubDelivery(23, "in_production"),
+      ],
+      total: 10,
+    },
+    pending_approval: { items: [stubDelivery(31, "pending_approval")], total: 1 },
+    changes_requested: { items: [], total: 0 },
+    approved: { items: [stubDelivery(41, "approved")], total: 909 },
+    cancelled: { items: [stubDelivery(51, "cancelled")], total: 19 },
+  };
+  const visible: DeliveryStatus[] = [
+    "pending_planning",
+    "in_production",
+    "pending_approval",
+    "changes_requested",
+    "approved",
+  ];
+
+  const firstInCol = resolveKanbanDrawerSelection(columns, visible, 21, null);
+  assert.equal(firstInCol.activeStatus, "in_production");
+  assert.deepEqual(firstInCol.orderedIds, [21, 22, 23]);
+  assert.equal(firstInCol.shouldPrefetchMore, false);
+
+  const nearEndInCol = resolveKanbanDrawerSelection(columns, visible, 22, null);
+  assert.equal(nearEndInCol.activeStatus, "in_production");
+  assert.deepEqual(nearEndInCol.orderedIds, [21, 22, 23]);
+  assert.equal(nearEndInCol.shouldPrefetchMore, true);
+
+  const hiddenCancelled = resolveKanbanDrawerSelection(columns, visible, 51, null);
+  assert.equal(hiddenCancelled.activeStatus, "cancelled");
+  assert.deepEqual(hiddenCancelled.orderedIds, [51]);
 });

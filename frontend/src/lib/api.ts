@@ -3,6 +3,7 @@ import type {
   ApprovalDecisionRequest,
   BulkReassignRequest,
   BulkReassignResponse,
+  DashboardClientsQuery,
   DashboardSummaryQuery,
   DashboardSummaryResponse,
   DeliveryCreateRequest,
@@ -16,6 +17,7 @@ import type {
   LoginRequest,
   LoginResponse,
   MetadataResponse,
+  PaginatedClientSummariesResponse,
   PaginatedDeliveriesResponse,
   ResubmitPlanningRequest,
   UserProfile,
@@ -184,6 +186,30 @@ export const api = {
     return requestJson<DashboardSummaryResponse>(`/api/dashboard/summary${qs}`, {
       token,
     });
+  },
+
+  listDashboardClients(
+    token: string,
+    params: DashboardClientsQuery = {}
+  ): Promise<ApiResult<PaginatedClientSummariesResponse>> {
+    const qs = buildQueryString({
+      page: params.page ?? 1,
+      page_size: params.page_size ?? 10,
+      reference_date: params.reference_date,
+      client_id: params.client_id,
+      squad_id: params.squad_id,
+      unassigned_squad_only: params.unassigned_squad_only,
+      assignee_id: params.assignee_id,
+      delivery_type: params.delivery_type,
+      status: params.status,
+      requested_month: params.requested_month,
+      quality_flag: params.quality_flag,
+      search: params.search,
+    });
+    return requestJson<PaginatedClientSummariesResponse>(
+      `/api/dashboard/clients${qs}`,
+      { token }
+    );
   },
 
   listDeliveries(

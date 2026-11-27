@@ -41,8 +41,6 @@ export interface WorkspaceUrlState {
   filters: FilterValues;
   sortBy: DeliverySortBy;
   sortDir: SortDirection;
-  page: number;
-  pageSize: 25 | 50 | 100;
   inboxSection: InboxSectionKey | null;
   deliveryId: number | null;
   fromView: "insights" | "inbox" | null;
@@ -190,13 +188,6 @@ export function parseWorkspaceUrlState(
     sortDir = "asc";
   }
 
-  const parsedPage = parsePositiveIntNumber(searchParams.get("page"));
-  const page = parsedPage && parsedPage >= 1 ? parsedPage : 1;
-
-  const rawSize = parsePositiveIntNumber(searchParams.get("size"));
-  const pageSize: 25 | 50 | 100 =
-    rawSize === 50 || rawSize === 100 ? rawSize : 25;
-
   const rawSection = (searchParams.get("section") || "").trim() as InboxSectionKey;
   let inboxSection: InboxSectionKey | null =
     ANALYST_INBOX_SECTIONS.has(rawSection) ||
@@ -252,8 +243,6 @@ export function parseWorkspaceUrlState(
     },
     sortBy,
     sortDir,
-    page: layout === "board" ? 1 : page,
-    pageSize,
     inboxSection: view === "inbox" ? inboxSection : null,
     deliveryId,
     fromView: view === "deliveries" ? fromView : null,
@@ -306,14 +295,6 @@ export function serializeWorkspaceUrl(state: WorkspaceUrlState): string {
     if (state.sortBy !== "priority") {
       params.set("sort", state.sortBy);
       params.set("dir", state.sortDir);
-    }
-    if (state.layout === "table") {
-      if (state.page > 1) {
-        params.set("page", String(state.page));
-      }
-      if (state.pageSize !== 25) {
-        params.set("size", String(state.pageSize));
-      }
     }
     if (state.fromView) {
       params.set("from", state.fromView);

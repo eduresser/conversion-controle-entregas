@@ -77,7 +77,7 @@ export default function LoginPage() {
                 Conversion · Controle de Entregas
               </h1>
               <p className="text-xs text-slate-600">
-                Torre operacional de SLA, pipeline analítico saneado e portal de aprovações do cliente
+                Gestão de prazos, rastreabilidade de revisões e portal de aprovações do cliente
               </p>
             </div>
           </div>

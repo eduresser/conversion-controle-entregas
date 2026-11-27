@@ -11,7 +11,7 @@ const inter = Inter({
 export const metadata: Metadata = {
   title: "Conversion · Controle de Entregas e Portal de Aprovações",
   description:
-    "Gestão operacional de entregas SEO e conteúdo, controle de SLA em Star Schema e portal de aprovações do cliente.",
+    "Gestão operacional de entregas SEO e conteúdo, controle de prazos e portal de aprovações do cliente.",
 };
 
 export default function RootLayout({

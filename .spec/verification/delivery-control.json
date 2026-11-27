@@ -1,7 +1,7 @@
 {
   "feature": "delivery-control",
-  "timestamp": "2026-11-26T16:34:18.102Z",
-  "gitRev": "a712dc5",
+  "timestamp": "2026-11-27T15:04:03.618Z",
+  "gitRev": "499f280",
   "command": "python3 scripts/pytest_tap.py",
   "reporter": "tap",
   "exitCode": 0,

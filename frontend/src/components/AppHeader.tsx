@@ -81,7 +81,7 @@ export function AppHeader() {
               </div>
               <p className="text-xs text-slate-500">
                 {user.role === "analyst"
-                  ? "Torre Operacional & Diagnóstico Star Schema"
+                  ? "Torre Operacional & Gestão de SLA"
                   : `Portal de Acompanhamento · ${user.client_name || "Cliente"}`}
               </p>
             </div>

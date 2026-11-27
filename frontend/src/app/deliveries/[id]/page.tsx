@@ -442,7 +442,7 @@ export default function DeliveryDetailPage() {
                           </p>
                           <p className="mt-0.5 text-[11px] text-slate-600">
                             {meta?.description ||
-                              "Anomalia original catalogada no pipeline Pandas."}
+                              "Inconsistência original identificada na importação da planilha."}
                           </p>
                         </div>
                       );

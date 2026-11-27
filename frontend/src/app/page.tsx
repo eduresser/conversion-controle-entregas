@@ -279,7 +279,7 @@ export default function DashboardPage() {
             </h1>
             <p className="mt-0.5 text-xs text-slate-600">
               {user.role === "analyst"
-                ? "Separação entre passivo em atraso aberto e atraso histórico em Star Schema, com rastreabilidade completa."
+                ? "Separação clara entre entregas em atraso agora e entregas concluídas fora do prazo, com rastreabilidade completa."
                 : "Acompanhe prazos em tempo real e aprove planejamentos ou entregáveis finais sem troca de e-mails."}
             </p>
           </div>

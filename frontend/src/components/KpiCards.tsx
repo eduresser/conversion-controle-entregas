@@ -294,7 +294,7 @@ export function KpiCards({
         <div className="rounded-xl border border-slate-200 bg-white px-4 py-3">
           <div className="mb-2 flex items-center justify-between">
             <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-              Star Schema · Desempenho por Squad
+              Desempenho por Squad
             </h3>
             <span className="text-[11px] text-slate-400">
               Abertas / Atraso atual / Atraso histórico
@@ -337,7 +337,7 @@ export function KpiCards({
         <div className="rounded-xl border border-slate-200 bg-white px-4 py-3">
           <div className="mb-2 flex items-center justify-between">
             <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-              Star Schema · Volume por Tipo de Entrega
+              Volume por Tipo de Entrega
             </h3>
             <span className="text-[11px] text-slate-400">
               Total / Em atraso agora / Concluídas c/ atraso

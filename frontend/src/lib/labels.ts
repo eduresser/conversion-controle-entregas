@@ -90,7 +90,7 @@ export const QUALITY_FLAG_METADATA: Record<
   duplicate_merged: {
     label: "Duplicata consolidada",
     description:
-      "ID repetido na planilha reconciliado pelo estágio mais avançado no pipeline.",
+      "ID repetido na planilha consolidado pelo estágio mais avançado na importação.",
   },
   status_approval_conflict: {
     label: "Conflito status × aprovação",

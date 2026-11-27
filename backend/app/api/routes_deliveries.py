@@ -10,15 +10,20 @@ from app.core.database import get_db
 from app.models.entities import User
 from app.schemas.delivery import (
     ApprovalDecisionRequest,
+    BulkReassignRequest,
+    BulkReassignResponse,
     DeliveryCreateRequest,
     DeliveryDetailResponse,
     DeliveryReassignRequest,
+    DeliverySortByLiteral,
     DeliverySubmitRequest,
     DeliveryUpdateRequest,
     PaginatedDeliveriesResponse,
     ResubmitPlanningRequest,
+    SortDirectionLiteral,
 )
 from app.services.delivery_service import (
+    bulk_reassign_deliveries,
     create_delivery,
     decide_final,
     decide_planning,
@@ -47,6 +52,10 @@ def read_deliveries(
     delivered_late_only: bool = Query(default=False),
     awaiting_client_only: bool = Query(default=False),
     needs_reassignment_only: bool = Query(default=False),
+    has_quality_flags: bool = Query(default=False),
+    open_only: bool = Query(default=False),
+    sort_by: DeliverySortByLiteral = Query(default="priority"),
+    sort_dir: SortDirectionLiteral = Query(default="asc"),
     reference_date: date | None = Query(default=None),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -66,7 +75,24 @@ def read_deliveries(
         delivered_late_only=delivered_late_only,
         awaiting_client_only=awaiting_client_only,
         needs_reassignment_only=needs_reassignment_only,
+        has_quality_flags=has_quality_flags,
+        open_only=open_only,
+        sort_by=sort_by,
+        sort_dir=sort_dir,
         reference_date=reference_date,
+    )
+
+
+@router.post("/bulk-reassign", response_model=BulkReassignResponse)
+def post_bulk_reassign(
+    payload: BulkReassignRequest,
+    current_user: User = Depends(require_analyst),
+    db: Session = Depends(get_db),
+) -> BulkReassignResponse:
+    return bulk_reassign_deliveries(
+        db=db,
+        payload=payload,
+        current_user=current_user,
     )
 
 

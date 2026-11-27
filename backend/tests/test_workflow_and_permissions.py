@@ -750,3 +750,151 @@ def test_strict_multi_tenant_client_isolation_and_permissions(
         json={"delivery_url": "https://drive.google.com/file/d/client-attempt"},
     )
     assert forbidden_submit.status_code == 403
+
+
+def test_internal_notes_privacy_bulk_reassign_sorting_and_bi_summary(
+    api_client: TestClient,
+    db_session: Session,
+) -> None:
+    actors = _seed_operational_actors(db_session)
+    client_a: Client = actors["client_a"]  # type: ignore[assignment]
+    squad_verde: Squad = actors["squad_verde"]  # type: ignore[assignment]
+    ana: Assignee = actors["ana"]  # type: ignore[assignment]
+    bruno: Assignee = actors["bruno"]  # type: ignore[assignment]
+
+    d1 = Delivery(
+        legacy_id=901,
+        client_id=client_a.id,
+        squad_id=squad_verde.id,
+        assignee_id=bruno.id,
+        delivery_type=DeliveryType.CONTENT.value,
+        title="Artigo pilar A",
+        requested_date=date(2026, 9, 5),
+        due_date=date(2026, 10, 20),
+        status=DeliveryStatus.IN_PRODUCTION.value,
+        planning_approval_status=ApprovalStatus.APPROVED.value,
+        final_approval_status=ApprovalStatus.PENDING.value,
+        revision_count=2,
+        notes="SEGREDO_INTERNO_AGENCIA_901",
+        quality_flags=["inactive_assignee_open"],
+    )
+    d2 = Delivery(
+        legacy_id=902,
+        client_id=client_a.id,
+        squad_id=squad_verde.id,
+        assignee_id=bruno.id,
+        delivery_type=DeliveryType.ANALYSIS.value,
+        title="Diagnóstico técnico B",
+        requested_date=date(2026, 10, 1),
+        due_date=date(2026, 10, 12),
+        status=DeliveryStatus.IN_PRODUCTION.value,
+        planning_approval_status=ApprovalStatus.APPROVED.value,
+        final_approval_status=ApprovalStatus.PENDING.value,
+        revision_count=0,
+        notes="Nota interna de escopo",
+        quality_flags=["inactive_assignee_open", "inferred_year"],
+    )
+    d3 = Delivery(
+        legacy_id=903,
+        client_id=client_a.id,
+        squad_id=squad_verde.id,
+        assignee_id=ana.id,
+        delivery_type=DeliveryType.REPORT.value,
+        title="Relatório mensal C",
+        requested_date=date(2026, 10, 2),
+        due_date=date(2026, 10, 10),
+        delivered_date=date(2026, 10, 8),
+        status=DeliveryStatus.APPROVED.value,
+        planning_approval_status=ApprovalStatus.NOT_APPLICABLE.value,
+        final_approval_status=ApprovalStatus.APPROVED.value,
+        revision_count=0,
+        quality_flags=[],
+    )
+    db_session.add_all([d1, d2, d3])
+    db_session.commit()
+
+    analyst_headers = _login_headers(api_client, "analista@conversion.com.br")
+    client_headers = _login_headers(api_client, "cliente.vertice@conversion.com.br")
+
+    client_detail = api_client.get(
+        f"/api/deliveries/{d1.id}",
+        headers=client_headers,
+    ).json()
+    assert client_detail["notes"] is None
+    assert client_detail["quality_flags"] == []
+    assert client_detail["assignee_name"] is None
+
+    client_note_probe = api_client.get(
+        "/api/deliveries",
+        headers=client_headers,
+        params={"search": "SEGREDO_INTERNO_AGENCIA_901"},
+    ).json()
+    assert client_note_probe["total"] == 0
+
+    analyst_note_search = api_client.get(
+        "/api/deliveries",
+        headers=analyst_headers,
+        params={"search": "SEGREDO_INTERNO_AGENCIA_901"},
+    ).json()
+    assert analyst_note_search["total"] == 1
+    assert analyst_note_search["items"][0]["notes"] == "SEGREDO_INTERNO_AGENCIA_901"
+
+    forbidden_bulk = api_client.post(
+        "/api/deliveries/bulk-reassign",
+        headers=client_headers,
+        json={"delivery_ids": [d1.id, d2.id], "assignee_id": ana.id},
+    )
+    assert forbidden_bulk.status_code == 403
+
+    inactive_bulk = api_client.post(
+        "/api/deliveries/bulk-reassign",
+        headers=analyst_headers,
+        json={"delivery_ids": [d1.id, d2.id], "assignee_id": bruno.id},
+    )
+    assert inactive_bulk.status_code == 400
+
+    bulk_ok = api_client.post(
+        "/api/deliveries/bulk-reassign",
+        headers=analyst_headers,
+        json={
+            "delivery_ids": [d1.id, d2.id],
+            "assignee_id": ana.id,
+            "comment": "Redistribuição em lote para Ana.",
+        },
+    )
+    assert bulk_ok.status_code == 200, bulk_ok.text
+    assert bulk_ok.json()["updated_count"] == 2
+
+    d2_after = api_client.get(f"/api/deliveries/{d2.id}", headers=analyst_headers).json()
+    assert d2_after["assignee_id"] == ana.id
+    assert "inactive_assignee_open" not in d2_after["quality_flags"]
+    assert "inferred_year" in d2_after["quality_flags"]
+    assert d2_after["events"][-1]["event_type"] == "reassigned"
+
+    sorted_revisions = api_client.get(
+        "/api/deliveries",
+        headers=analyst_headers,
+        params={"sort_by": "revisions", "sort_dir": "desc"},
+    ).json()
+    assert sorted_revisions["items"][0]["id"] == d1.id
+
+    analyst_summary = api_client.get(
+        "/api/dashboard/summary",
+        headers=analyst_headers,
+        params={"delivery_type": "report", "reference_date": "2026-10-31"},
+    ).json()
+    assert analyst_summary["total_deliveries"] == 1
+    assert analyst_summary["on_time_rate_pct"] == 100.0
+    assert analyst_summary["avg_lead_time_days"] == 6.0
+    assert len(analyst_summary["monthly_trend"]) == 1
+    assert len(analyst_summary["top_clients"]) == 1
+
+    client_summary = api_client.get(
+        "/api/dashboard/summary",
+        headers=client_headers,
+        params={"reference_date": "2026-10-31"},
+    ).json()
+    assert client_summary["top_clients"] == []
+    assert client_summary["import_batch"] is None
+    assert client_summary["quality_anomalies_count"] == 0
+    assert client_summary["on_time_rate_pct"] == 100.0

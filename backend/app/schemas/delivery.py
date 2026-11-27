@@ -16,6 +16,17 @@ DeliveryStatusLiteral = Literal[
     "cancelled",
 ]
 ApprovalDecisionLiteral = Literal["approve", "approve_with_caveats", "request_changes"]
+DeliverySortByLiteral = Literal[
+    "priority",
+    "due_date",
+    "requested_date",
+    "delivered_date",
+    "client",
+    "status",
+    "revisions",
+    "id",
+]
+SortDirectionLiteral = Literal["asc", "desc"]
 
 
 def validate_http_url(raw_url: str) -> str:
@@ -100,6 +111,33 @@ class StatusBreakdownItem(BaseModel):
     count: int
 
 
+class MonthlyTrendItem(BaseModel):
+    year_month: str
+    requested_count: int
+    approved_count: int
+    on_time_approved_count: int
+    late_approved_count: int
+
+
+class ClientSummaryItem(BaseModel):
+    client_id: int
+    client_name: str
+    total_deliveries: int
+    open_deliveries: int
+    currently_overdue: int
+    awaiting_client_action: int
+    on_time_rate_pct: float | None = None
+
+
+class ImportBatchSummary(BaseModel):
+    id: int
+    source_file: str
+    raw_row_count: int
+    deduplicated_row_count: int
+    imported_at: datetime
+    anomalies_summary: dict[str, int] = Field(default_factory=dict)
+
+
 class DashboardSummaryResponse(BaseModel):
     reference_date: date
     scoped_client_id: int | None = None
@@ -112,9 +150,16 @@ class DashboardSummaryResponse(BaseModel):
     delivered_late_historical: int
     approved_total: int
     cancelled_total: int
+    avg_lead_time_days: float | None = None
+    on_time_rate_pct: float | None = None
+    avg_revisions: float | None = None
+    quality_anomalies_count: int = 0
     by_squad: list[SquadBreakdownItem]
     by_delivery_type: list[DeliveryTypeBreakdownItem]
     by_status: list[StatusBreakdownItem]
+    monthly_trend: list[MonthlyTrendItem] = Field(default_factory=list)
+    top_clients: list[ClientSummaryItem] = Field(default_factory=list)
+    import_batch: ImportBatchSummary | None = None
 
 
 class DeliveryEventResponse(BaseModel):
@@ -267,6 +312,35 @@ class DeliveryReassignRequest(BaseModel):
             return None
         cleaned = value.strip()
         return cleaned if cleaned else None
+
+
+class BulkReassignRequest(BaseModel):
+    delivery_ids: list[int] = Field(..., min_length=1, max_length=200)
+    assignee_id: int = Field(..., gt=0)
+    squad_id: int | None = Field(default=None, gt=0)
+    comment: str | None = None
+
+    @field_validator("delivery_ids")
+    @classmethod
+    def _validate_ids(cls, value: list[int]) -> list[int]:
+        deduped = list(dict.fromkeys(value))
+        if any(item <= 0 for item in deduped):
+            raise ValueError("Invalid delivery_ids: expected positive integer IDs.")
+        return deduped
+
+    @field_validator("comment")
+    @classmethod
+    def _clean_comment(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned if cleaned else None
+
+
+class BulkReassignResponse(BaseModel):
+    updated_count: int
+    delivery_ids: list[int]
+    assignee_name: str
 
 
 class DeliverySubmitRequest(BaseModel):

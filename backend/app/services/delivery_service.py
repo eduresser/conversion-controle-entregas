@@ -19,6 +19,7 @@ from app.models.entities import (
     DeliveryEventType,
     DeliveryStatus,
     DeliveryType,
+    ImportBatch,
     Squad,
     User,
     UserRole,
@@ -26,7 +27,10 @@ from app.models.entities import (
 from app.schemas.delivery import (
     ApprovalDecisionRequest,
     AssigneeOption,
+    BulkReassignRequest,
+    BulkReassignResponse,
     ClientOption,
+    ClientSummaryItem,
     DashboardSummaryResponse,
     DeliveryCreateRequest,
     DeliveryDetailResponse,
@@ -37,7 +41,9 @@ from app.schemas.delivery import (
     DeliveryTypeBreakdownItem,
     DeliveryTypeOption,
     DeliveryUpdateRequest,
+    ImportBatchSummary,
     MetadataResponse,
+    MonthlyTrendItem,
     PaginatedDeliveriesResponse,
     ResubmitPlanningRequest,
     SquadBreakdownItem,
@@ -160,7 +166,12 @@ def _validate_squad(db: Session, squad_id: int) -> Squad:
     return squad
 
 
-def _serialize_delivery_item(delivery: Delivery, reference_date: date) -> DeliveryItemResponse:
+def _serialize_delivery_item(
+    delivery: Delivery,
+    reference_date: date,
+    *,
+    include_internal: bool = True,
+) -> DeliveryItemResponse:
     is_open = delivery.status not in TERMINAL_STATUSES
     is_currently_overdue = bool(
         is_open and delivery.due_date is not None and delivery.due_date < reference_date
@@ -189,11 +200,11 @@ def _serialize_delivery_item(delivery: Delivery, reference_date: date) -> Delive
         legacy_id=delivery.legacy_id,
         client_id=delivery.client_id,
         client_name=delivery.client.name if delivery.client else "",
-        squad_id=delivery.squad_id,
+        squad_id=delivery.squad_id if include_internal else delivery.squad_id,
         squad_name=delivery.squad.name if delivery.squad else None,
-        assignee_id=delivery.assignee_id,
-        assignee_name=assignee.name if assignee else None,
-        assignee_is_active=assignee.is_active if assignee else None,
+        assignee_id=delivery.assignee_id if include_internal else None,
+        assignee_name=assignee.name if (assignee and include_internal) else None,
+        assignee_is_active=assignee.is_active if (assignee and include_internal) else None,
         delivery_type=delivery.delivery_type,
         raw_subtype=delivery.raw_subtype,
         title=delivery.title,
@@ -206,20 +217,29 @@ def _serialize_delivery_item(delivery: Delivery, reference_date: date) -> Delive
         revision_count=delivery.revision_count,
         delivery_url=delivery.delivery_url,
         delivery_reference=delivery.delivery_reference,
-        notes=delivery.notes,
-        quality_flags=list(delivery.quality_flags or []),
+        notes=delivery.notes if include_internal else None,
+        quality_flags=list(delivery.quality_flags or []) if include_internal else [],
         is_currently_overdue=is_currently_overdue,
         is_delivered_late=is_delivered_late,
         days_overdue=days_overdue,
         historical_delay_days=historical_delay_days,
-        needs_reassignment=needs_reassignment,
+        needs_reassignment=needs_reassignment if include_internal else False,
         created_at=delivery.created_at,
         updated_at=delivery.updated_at,
     )
 
 
-def _serialize_delivery_detail(delivery: Delivery, reference_date: date) -> DeliveryDetailResponse:
-    item_data = _serialize_delivery_item(delivery, reference_date).model_dump()
+def _serialize_delivery_detail(
+    delivery: Delivery,
+    reference_date: date,
+    *,
+    include_internal: bool = True,
+) -> DeliveryDetailResponse:
+    item_data = _serialize_delivery_item(
+        delivery,
+        reference_date,
+        include_internal=include_internal,
+    ).model_dump()
     ordered_events = sorted(delivery.events, key=lambda ev: (ev.created_at, ev.id))
     events_payload = [DeliveryEventResponse.model_validate(ev) for ev in ordered_events]
     return DeliveryDetailResponse(**item_data, events=events_payload)
@@ -311,14 +331,59 @@ def get_dashboard_summary(
     current_user: User,
     reference_date: date | None = None,
     client_id: int | None = None,
+    squad_id: int | None = None,
+    assignee_id: int | None = None,
+    delivery_type: str | None = None,
+    status: str | None = None,
+    search: str | None = None,
 ) -> DashboardSummaryResponse:
     resolved_ref = reference_date or date.today()
+    is_analyst = current_user.role == UserRole.ANALYST.value
     scoped_client_id = _resolve_scoped_client_id(current_user, client_id)
-    params = {"ref_date": resolved_ref, "client_id": scoped_client_id}
+    effective_squad_id = squad_id if is_analyst else None
+    effective_assignee_id = assignee_id if is_analyst else None
+    effective_type = delivery_type.strip() if delivery_type and delivery_type.strip() else None
+    effective_status = status.strip() if status and status.strip() else None
+    cleaned_search = search.strip() if search and search.strip() else None
+    search_like = f"%{cleaned_search}%" if cleaned_search else None
+    numeric_search = (
+        int(cleaned_search.lstrip("#").strip())
+        if cleaned_search and cleaned_search.lstrip("#").strip().isdigit()
+        else None
+    )
+
+    params = {
+        "ref_date": resolved_ref,
+        "client_id": scoped_client_id,
+        "squad_id": effective_squad_id,
+        "assignee_id": effective_assignee_id,
+        "delivery_type": effective_type,
+        "status": effective_status,
+        "search_like": search_like,
+        "numeric_search": numeric_search,
+    }
+
+    fact_filter_clause = """
+        (CAST(:client_id AS INTEGER) IS NULL OR f.client_key = CAST(:client_id AS INTEGER))
+        AND (CAST(:squad_id AS INTEGER) IS NULL OR f.squad_key = CAST(:squad_id AS INTEGER))
+        AND (CAST(:assignee_id AS INTEGER) IS NULL OR f.assignee_key = CAST(:assignee_id AS INTEGER))
+        AND (CAST(:delivery_type AS VARCHAR) IS NULL OR f.delivery_type_key = CAST(:delivery_type AS VARCHAR))
+        AND (CAST(:status AS VARCHAR) IS NULL OR f.status_key = CAST(:status AS VARCHAR))
+        AND (
+            CAST(:search_like AS VARCHAR) IS NULL
+            OR f.title ILIKE CAST(:search_like AS VARCHAR)
+            OR dc.client_name ILIKE CAST(:search_like AS VARCHAR)
+            OR COALESCE(f.raw_subtype, '') ILIKE CAST(:search_like AS VARCHAR)
+            OR (
+                CAST(:numeric_search AS INTEGER) IS NOT NULL
+                AND (f.legacy_id = CAST(:numeric_search AS INTEGER) OR f.delivery_id = CAST(:numeric_search AS INTEGER))
+            )
+        )
+    """
 
     kpi_row = db.execute(
         text(
-            """
+            f"""
             SELECT
                 COUNT(*) AS total_deliveries,
                 COUNT(*) FILTER (WHERE NOT ds.is_terminal) AS open_deliveries,
@@ -337,10 +402,35 @@ def get_dashboard_summary(
                 COUNT(*) FILTER (WHERE f.needs_reassignment = TRUE) AS needs_reassignment,
                 COUNT(*) FILTER (WHERE f.is_delivered_late = TRUE) AS delivered_late_historical,
                 COUNT(*) FILTER (WHERE f.status_key = 'approved') AS approved_total,
-                COUNT(*) FILTER (WHERE f.status_key = 'cancelled') AS cancelled_total
+                COUNT(*) FILTER (WHERE f.status_key = 'cancelled') AS cancelled_total,
+                ROUND(
+                    AVG(f.lead_time_days) FILTER (
+                        WHERE f.lead_time_days IS NOT NULL AND f.lead_time_days >= 0
+                    )::numeric,
+                    1
+                ) AS avg_lead_time_days,
+                ROUND(
+                    100.0 * COUNT(*) FILTER (
+                        WHERE f.status_key = 'approved'
+                          AND f.due_date_key IS NOT NULL
+                          AND f.delivered_date_key IS NOT NULL
+                          AND f.delivered_date_key <= f.due_date_key
+                    ) / NULLIF(
+                        COUNT(*) FILTER (
+                            WHERE f.status_key = 'approved'
+                              AND f.due_date_key IS NOT NULL
+                              AND f.delivered_date_key IS NOT NULL
+                        ),
+                        0
+                    ),
+                    1
+                ) AS on_time_rate_pct,
+                ROUND(AVG(f.revision_count)::numeric, 2) AS avg_revisions,
+                COUNT(*) FILTER (WHERE f.has_quality_anomaly = TRUE) AS quality_anomalies_count
             FROM fact_deliveries f
             JOIN dim_status ds ON ds.status_key = f.status_key
-            WHERE (CAST(:client_id AS INTEGER) IS NULL OR f.client_key = CAST(:client_id AS INTEGER))
+            JOIN dim_client dc ON dc.client_key = f.client_key
+            WHERE {fact_filter_clause}
             """
         ),
         params,
@@ -348,12 +438,13 @@ def get_dashboard_summary(
 
     squad_rows = db.execute(
         text(
-            """
+            f"""
             WITH filtered_facts AS (
                 SELECT f.*, ds.is_terminal
                 FROM fact_deliveries f
                 JOIN dim_status ds ON ds.status_key = f.status_key
-                WHERE (CAST(:client_id AS INTEGER) IS NULL OR f.client_key = CAST(:client_id AS INTEGER))
+                JOIN dim_client dc ON dc.client_key = f.client_key
+                WHERE {fact_filter_clause}
             ),
             squad_names AS (
                 SELECT name AS squad_name, 0 AS sort_group FROM squads
@@ -388,23 +479,27 @@ def get_dashboard_summary(
 
     type_rows = db.execute(
         text(
-            """
+            f"""
+            WITH filtered_facts AS (
+                SELECT f.*, ds.is_terminal
+                FROM fact_deliveries f
+                JOIN dim_status ds ON ds.status_key = f.status_key
+                JOIN dim_client dc ON dc.client_key = f.client_key
+                WHERE {fact_filter_clause}
+            )
             SELECT
                 dt.delivery_type_key AS delivery_type,
                 dt.label_pt,
-                COUNT(f.delivery_id) AS total_deliveries,
-                COUNT(f.delivery_id) FILTER (WHERE NOT ds.is_terminal) AS open_deliveries,
-                COUNT(f.delivery_id) FILTER (
-                    WHERE NOT ds.is_terminal
-                      AND f.due_date_key IS NOT NULL
-                      AND f.due_date_key < :ref_date
+                COUNT(ff.delivery_id) AS total_deliveries,
+                COUNT(ff.delivery_id) FILTER (WHERE NOT ff.is_terminal) AS open_deliveries,
+                COUNT(ff.delivery_id) FILTER (
+                    WHERE NOT ff.is_terminal
+                      AND ff.due_date_key IS NOT NULL
+                      AND ff.due_date_key < :ref_date
                 ) AS currently_overdue,
-                COUNT(f.delivery_id) FILTER (WHERE f.is_delivered_late = TRUE) AS delivered_late_historical
+                COUNT(ff.delivery_id) FILTER (WHERE ff.is_delivered_late = TRUE) AS delivered_late_historical
             FROM dim_delivery_type dt
-            LEFT JOIN fact_deliveries f
-                ON f.delivery_type_key = dt.delivery_type_key
-                AND (CAST(:client_id AS INTEGER) IS NULL OR f.client_key = CAST(:client_id AS INTEGER))
-            LEFT JOIN dim_status ds ON ds.status_key = f.status_key
+            LEFT JOIN filtered_facts ff ON ff.delivery_type_key = dt.delivery_type_key
             GROUP BY dt.delivery_type_key, dt.label_pt
             ORDER BY dt.delivery_type_key ASC
             """
@@ -414,23 +509,132 @@ def get_dashboard_summary(
 
     status_rows = db.execute(
         text(
-            """
+            f"""
+            WITH filtered_facts AS (
+                SELECT f.*
+                FROM fact_deliveries f
+                JOIN dim_client dc ON dc.client_key = f.client_key
+                WHERE {fact_filter_clause}
+            )
             SELECT
                 ds.status_key AS status,
                 ds.label_pt,
                 ds.is_terminal,
                 ds.funnel_order,
-                COUNT(f.delivery_id) AS count
+                COUNT(ff.delivery_id) AS count
             FROM dim_status ds
-            LEFT JOIN fact_deliveries f
-                ON f.status_key = ds.status_key
-                AND (CAST(:client_id AS INTEGER) IS NULL OR f.client_key = CAST(:client_id AS INTEGER))
+            LEFT JOIN filtered_facts ff ON ff.status_key = ds.status_key
             GROUP BY ds.status_key, ds.label_pt, ds.is_terminal, ds.funnel_order
             ORDER BY ds.funnel_order ASC
             """
         ),
         params,
     ).mappings().all()
+
+    trend_rows = db.execute(
+        text(
+            f"""
+            SELECT
+                TO_CHAR(f.requested_date_key, 'YYYY-MM') AS year_month,
+                COUNT(*) AS requested_count,
+                COUNT(*) FILTER (WHERE f.status_key = 'approved') AS approved_count,
+                COUNT(*) FILTER (
+                    WHERE f.status_key = 'approved' AND f.is_delivered_late = FALSE
+                ) AS on_time_approved_count,
+                COUNT(*) FILTER (WHERE f.is_delivered_late = TRUE) AS late_approved_count
+            FROM fact_deliveries f
+            JOIN dim_client dc ON dc.client_key = f.client_key
+            WHERE {fact_filter_clause}
+            GROUP BY TO_CHAR(f.requested_date_key, 'YYYY-MM')
+            ORDER BY year_month DESC
+            LIMIT 12
+            """
+        ),
+        params,
+    ).mappings().all()
+    ordered_trend_rows = list(reversed(trend_rows))
+
+    top_clients_payload: list[ClientSummaryItem] = []
+    import_batch_payload: ImportBatchSummary | None = None
+
+    if is_analyst:
+        client_rows = db.execute(
+            text(
+                f"""
+                SELECT
+                    dc.client_key AS client_id,
+                    dc.client_name,
+                    COUNT(f.delivery_id) AS total_deliveries,
+                    COUNT(f.delivery_id) FILTER (WHERE NOT ds.is_terminal) AS open_deliveries,
+                    COUNT(f.delivery_id) FILTER (
+                        WHERE NOT ds.is_terminal
+                          AND f.due_date_key IS NOT NULL
+                          AND f.due_date_key < :ref_date
+                    ) AS currently_overdue,
+                    COUNT(f.delivery_id) FILTER (
+                        WHERE f.status_key IN ('pending_planning', 'pending_approval')
+                    ) AS awaiting_client_action,
+                    ROUND(
+                        100.0 * COUNT(f.delivery_id) FILTER (
+                            WHERE f.status_key = 'approved'
+                              AND f.due_date_key IS NOT NULL
+                              AND f.delivered_date_key IS NOT NULL
+                              AND f.delivered_date_key <= f.due_date_key
+                        ) / NULLIF(
+                            COUNT(f.delivery_id) FILTER (
+                                WHERE f.status_key = 'approved'
+                                  AND f.due_date_key IS NOT NULL
+                                  AND f.delivered_date_key IS NOT NULL
+                            ),
+                            0
+                        ),
+                        1
+                    ) AS on_time_rate_pct
+                FROM dim_client dc
+                JOIN fact_deliveries f ON f.client_key = dc.client_key
+                JOIN dim_status ds ON ds.status_key = f.status_key
+                WHERE {fact_filter_clause}
+                GROUP BY dc.client_key, dc.client_name
+                ORDER BY currently_overdue DESC, open_deliveries DESC, total_deliveries DESC, dc.client_name ASC
+                LIMIT 12
+                """
+            ),
+            params,
+        ).mappings().all()
+
+        top_clients_payload = [
+            ClientSummaryItem(
+                client_id=int(row["client_id"]),
+                client_name=str(row["client_name"]),
+                total_deliveries=int(row["total_deliveries"]),
+                open_deliveries=int(row["open_deliveries"]),
+                currently_overdue=int(row["currently_overdue"]),
+                awaiting_client_action=int(row["awaiting_client_action"]),
+                on_time_rate_pct=(
+                    float(row["on_time_rate_pct"]) if row["on_time_rate_pct"] is not None else None
+                ),
+            )
+            for row in client_rows
+        ]
+
+        latest_batch = db.scalar(
+            select(ImportBatch).order_by(ImportBatch.imported_at.desc(), ImportBatch.id.desc()).limit(1)
+        )
+        if latest_batch is not None:
+            raw_summary = latest_batch.anomalies_summary or {}
+            nested_flags = raw_summary.get("quality_flag_counts")
+            source_counts = nested_flags if isinstance(nested_flags, dict) else raw_summary
+            normalized_summary = {
+                str(k): int(v) for k, v in source_counts.items() if isinstance(v, (int, float))
+            }
+            import_batch_payload = ImportBatchSummary(
+                id=latest_batch.id,
+                source_file=latest_batch.source_file,
+                raw_row_count=latest_batch.raw_row_count,
+                deduplicated_row_count=latest_batch.deduplicated_row_count,
+                imported_at=latest_batch.imported_at,
+                anomalies_summary=normalized_summary,
+            )
 
     return DashboardSummaryResponse(
         reference_date=resolved_ref,
@@ -440,10 +644,20 @@ def get_dashboard_summary(
         currently_overdue=int(kpi_row["currently_overdue"]),
         on_track_open=int(kpi_row["on_track_open"]),
         awaiting_client_action=int(kpi_row["awaiting_client_action"]),
-        needs_reassignment=int(kpi_row["needs_reassignment"]),
+        needs_reassignment=int(kpi_row["needs_reassignment"]) if is_analyst else 0,
         delivered_late_historical=int(kpi_row["delivered_late_historical"]),
         approved_total=int(kpi_row["approved_total"]),
         cancelled_total=int(kpi_row["cancelled_total"]),
+        avg_lead_time_days=(
+            float(kpi_row["avg_lead_time_days"]) if kpi_row["avg_lead_time_days"] is not None else None
+        ),
+        on_time_rate_pct=(
+            float(kpi_row["on_time_rate_pct"]) if kpi_row["on_time_rate_pct"] is not None else None
+        ),
+        avg_revisions=(
+            float(kpi_row["avg_revisions"]) if kpi_row["avg_revisions"] is not None else None
+        ),
+        quality_anomalies_count=int(kpi_row["quality_anomalies_count"]) if is_analyst else 0,
         by_squad=[
             SquadBreakdownItem(
                 squad_name=str(row["squad_name"]),
@@ -451,7 +665,7 @@ def get_dashboard_summary(
                 open_deliveries=int(row["open_deliveries"]),
                 currently_overdue=int(row["currently_overdue"]),
                 delivered_late_historical=int(row["delivered_late_historical"]),
-                needs_reassignment=int(row["needs_reassignment"]),
+                needs_reassignment=int(row["needs_reassignment"]) if is_analyst else 0,
             )
             for row in squad_rows
         ],
@@ -476,7 +690,66 @@ def get_dashboard_summary(
             )
             for row in status_rows
         ],
+        monthly_trend=[
+            MonthlyTrendItem(
+                year_month=str(row["year_month"]),
+                requested_count=int(row["requested_count"]),
+                approved_count=int(row["approved_count"]),
+                on_time_approved_count=int(row["on_time_approved_count"]),
+                late_approved_count=int(row["late_approved_count"]),
+            )
+            for row in ordered_trend_rows
+        ],
+        top_clients=top_clients_payload,
+        import_batch=import_batch_payload,
     )
+
+
+def _build_delivery_order_clauses(sort_by: str, sort_dir: str) -> list[Any]:
+    is_desc = sort_dir == "desc"
+    if sort_by == "due_date":
+        primary = Delivery.due_date.desc().nulls_last() if is_desc else Delivery.due_date.asc().nulls_last()
+        return [primary, Delivery.id.desc()]
+    if sort_by == "requested_date":
+        primary = Delivery.requested_date.desc() if is_desc else Delivery.requested_date.asc()
+        return [primary, Delivery.id.desc()]
+    if sort_by == "delivered_date":
+        primary = (
+            Delivery.delivered_date.desc().nulls_last()
+            if is_desc
+            else Delivery.delivered_date.asc().nulls_last()
+        )
+        return [primary, Delivery.id.desc()]
+    if sort_by == "client":
+        primary = Client.name.desc() if is_desc else Client.name.asc()
+        return [primary, Delivery.due_date.asc().nulls_last(), Delivery.id.desc()]
+    if sort_by == "status":
+        funnel_expr = case(
+            (Delivery.status == DeliveryStatus.PENDING_PLANNING.value, 1),
+            (Delivery.status == DeliveryStatus.IN_PRODUCTION.value, 2),
+            (Delivery.status == DeliveryStatus.PENDING_APPROVAL.value, 3),
+            (Delivery.status == DeliveryStatus.CHANGES_REQUESTED.value, 4),
+            (Delivery.status == DeliveryStatus.APPROVED.value, 5),
+            else_=6,
+        )
+        primary = funnel_expr.desc() if is_desc else funnel_expr.asc()
+        return [primary, Delivery.due_date.asc().nulls_last(), Delivery.id.desc()]
+    if sort_by == "revisions":
+        primary = (
+            Delivery.revision_count.desc().nulls_last()
+            if is_desc
+            else Delivery.revision_count.asc().nulls_last()
+        )
+        return [primary, Delivery.id.desc()]
+    if sort_by == "id":
+        code_expr = func.coalesce(Delivery.legacy_id, Delivery.id)
+        return [code_expr.desc() if is_desc else code_expr.asc()]
+
+    return [
+        case((Delivery.status.in_(TERMINAL_STATUSES), 1), else_=0).asc(),
+        Delivery.due_date.asc().nulls_last(),
+        Delivery.id.desc(),
+    ]
 
 
 def list_deliveries(
@@ -495,9 +768,14 @@ def list_deliveries(
     delivered_late_only: bool = False,
     awaiting_client_only: bool = False,
     needs_reassignment_only: bool = False,
+    has_quality_flags: bool = False,
+    open_only: bool = False,
+    sort_by: str = "priority",
+    sort_dir: str = "asc",
     reference_date: date | None = None,
 ) -> PaginatedDeliveriesResponse:
     resolved_ref = reference_date or date.today()
+    is_analyst = current_user.role == UserRole.ANALYST.value
     scoped_client_id = _resolve_scoped_client_id(current_user, client_id)
 
     stmt = (
@@ -513,14 +791,16 @@ def list_deliveries(
 
     if scoped_client_id is not None:
         stmt = stmt.where(Delivery.client_id == scoped_client_id)
-    if squad_id is not None:
+    if squad_id is not None and is_analyst:
         stmt = stmt.where(Delivery.squad_id == squad_id)
-    if assignee_id is not None:
+    if assignee_id is not None and is_analyst:
         stmt = stmt.where(Delivery.assignee_id == assignee_id)
     if delivery_type is not None and delivery_type.strip():
         stmt = stmt.where(Delivery.delivery_type == delivery_type.strip())
     if status is not None and status.strip():
         stmt = stmt.where(Delivery.status == status.strip())
+    if open_only:
+        stmt = stmt.where(Delivery.status.notin_(TERMINAL_STATUSES))
 
     if overdue_only:
         stmt = stmt.where(
@@ -538,10 +818,23 @@ def list_deliveries(
     if awaiting_client_only:
         stmt = stmt.where(Delivery.status.in_(AWAITING_CLIENT_STATUSES))
     if needs_reassignment_only:
-        stmt = stmt.where(
-            Delivery.status.notin_(TERMINAL_STATUSES),
-            or_(Delivery.assignee_id.is_(None), Assignee.is_active.is_(False)),
-        )
+        if is_analyst:
+            stmt = stmt.where(
+                Delivery.status.notin_(TERMINAL_STATUSES),
+                or_(Delivery.assignee_id.is_(None), Assignee.is_active.is_(False)),
+            )
+        else:
+            stmt = stmt.where(Delivery.id == -1)
+    if has_quality_flags:
+        if is_analyst:
+            stmt = stmt.where(
+                text(
+                    "jsonb_typeof(deliveries.quality_flags) = 'array' "
+                    "AND jsonb_array_length(deliveries.quality_flags) > 0"
+                )
+            )
+        else:
+            stmt = stmt.where(Delivery.id == -1)
 
     if search is not None and search.strip():
         cleaned_search = search.strip()
@@ -549,9 +842,10 @@ def list_deliveries(
         search_clauses = [
             Delivery.title.ilike(like_pattern),
             Client.name.ilike(like_pattern),
-            Delivery.notes.ilike(like_pattern),
             Delivery.raw_subtype.ilike(like_pattern),
         ]
+        if is_analyst:
+            search_clauses.append(Delivery.notes.ilike(like_pattern))
         numeric_candidate = cleaned_search.lstrip("#").strip()
         if numeric_candidate.isdigit():
             numeric_id = int(numeric_candidate)
@@ -562,14 +856,13 @@ def list_deliveries(
     total = int(db.scalar(select(func.count()).select_from(stmt.subquery())) or 0)
     total_pages = max(1, math.ceil(total / page_size)) if total > 0 else 0
 
-    ordered_stmt = stmt.order_by(
-        case((Delivery.status.in_(TERMINAL_STATUSES), 1), else_=0).asc(),
-        Delivery.due_date.asc().nulls_last(),
-        Delivery.id.desc(),
-    ).offset((page - 1) * page_size).limit(page_size)
+    order_clauses = _build_delivery_order_clauses(sort_by=sort_by, sort_dir=sort_dir)
+    ordered_stmt = stmt.order_by(*order_clauses).offset((page - 1) * page_size).limit(page_size)
 
     deliveries = list(db.scalars(ordered_stmt).all())
-    items = [_serialize_delivery_item(d, resolved_ref) for d in deliveries]
+    items = [
+        _serialize_delivery_item(d, resolved_ref, include_internal=is_analyst) for d in deliveries
+    ]
 
     return PaginatedDeliveriesResponse(
         page=page,
@@ -590,7 +883,8 @@ def get_delivery_detail(
     resolved_ref = reference_date or date.today()
     delivery = _load_delivery_or_404(db, delivery_id)
     ensure_delivery_access(delivery, current_user)
-    return _serialize_delivery_detail(delivery, resolved_ref)
+    is_analyst = current_user.role == UserRole.ANALYST.value
+    return _serialize_delivery_detail(delivery, resolved_ref, include_internal=is_analyst)
 
 
 def create_delivery(
@@ -1051,7 +1345,8 @@ def decide_planning(
     )
 
     reloaded = _commit_and_reload(db, delivery.id, action="decide_planning")
-    return _serialize_delivery_detail(reloaded, resolved_ref)
+    is_analyst = current_user.role == UserRole.ANALYST.value
+    return _serialize_delivery_detail(reloaded, resolved_ref, include_internal=is_analyst)
 
 
 def decide_final(
@@ -1108,4 +1403,77 @@ def decide_final(
     )
 
     reloaded = _commit_and_reload(db, delivery.id, action="decide_final")
-    return _serialize_delivery_detail(reloaded, resolved_ref)
+    is_analyst = current_user.role == UserRole.ANALYST.value
+    return _serialize_delivery_detail(reloaded, resolved_ref, include_internal=is_analyst)
+
+
+def bulk_reassign_deliveries(
+    db: Session,
+    payload: BulkReassignRequest,
+    current_user: User,
+) -> BulkReassignResponse:
+    _ensure_analyst_role(current_user, action="bulk_reassign_deliveries")
+    assignee = _validate_active_assignee(db, payload.assignee_id)
+    explicit_squad = (
+        _validate_squad(db, payload.squad_id) if payload.squad_id is not None else None
+    )
+
+    deliveries = list(
+        db.scalars(
+            select(Delivery)
+            .where(Delivery.id.in_(payload.delivery_ids))
+            .options(selectinload(Delivery.assignee))
+        ).all()
+    )
+    if not deliveries:
+        raise ServiceError(
+            status_code=404,
+            user_message="Nenhuma das entregas selecionadas foi encontrada.",
+            context={"delivery_ids": payload.delivery_ids},
+        )
+
+    updated_ids: list[int] = []
+    events_to_add: list[DeliveryEvent] = []
+    for delivery in deliveries:
+        old_name = delivery.assignee.name if delivery.assignee else "Sem responsável"
+        target_squad_id = (
+            explicit_squad.id
+            if explicit_squad is not None
+            else (assignee.squad_id if assignee.squad_id is not None else delivery.squad_id)
+        )
+        delivery.assignee_id = assignee.id
+        delivery.squad_id = target_squad_id
+        delivery.quality_flags = [
+            flag for flag in (delivery.quality_flags or []) if flag != "inactive_assignee_open"
+        ]
+        updated_ids.append(delivery.id)
+        events_to_add.append(
+            DeliveryEvent(
+                delivery_id=delivery.id,
+                actor_user_id=current_user.id,
+                actor_label=current_user.full_name,
+                event_type=DeliveryEventType.REASSIGNED.value,
+                from_status=delivery.status,
+                to_status=delivery.status,
+                comment=payload.comment
+                or f"Entrega redistribuída em lote de '{old_name}' para '{assignee.name}'.",
+            )
+        )
+
+    db.add_all(events_to_add)
+    try:
+        db.commit()
+    except SQLAlchemyError as exc:
+        db.rollback()
+        logger.error("Database commit failed during 'bulk_reassign_deliveries'", exc_info=exc)
+        raise ServiceError(
+            status_code=500,
+            user_message="Não foi possível redistribuir as entregas selecionadas. Tente novamente.",
+            context={"delivery_ids": updated_ids},
+        ) from exc
+
+    return BulkReassignResponse(
+        updated_count=len(updated_ids),
+        delivery_ids=updated_ids,
+        assignee_name=assignee.name,
+    )

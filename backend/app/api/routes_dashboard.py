@@ -26,6 +26,11 @@ def read_metadata(
 def read_dashboard_summary(
     reference_date: date | None = Query(default=None),
     client_id: int | None = Query(default=None, gt=0),
+    squad_id: int | None = Query(default=None, gt=0),
+    assignee_id: int | None = Query(default=None, gt=0),
+    delivery_type: str | None = Query(default=None),
+    status_filter: str | None = Query(default=None, alias="status"),
+    search: str | None = Query(default=None),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> DashboardSummaryResponse:
@@ -34,4 +39,9 @@ def read_dashboard_summary(
         current_user=current_user,
         reference_date=reference_date,
         client_id=client_id,
+        squad_id=squad_id,
+        assignee_id=assignee_id,
+        delivery_type=delivery_type,
+        status=status_filter,
+        search=search,
     )

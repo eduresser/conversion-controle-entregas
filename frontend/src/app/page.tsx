@@ -565,6 +565,7 @@ function WorkspaceScreen() {
             token={token}
             referenceDate={referenceDate}
             assignees={metadata?.assignees || []}
+            selectedDeliveryId={drawerDeliveryId}
             refreshTick={refreshTick}
             onSelectDelivery={(id) => setDrawerDeliveryId(id)}
             onMutated={() => setRefreshTick((prev) => prev + 1)}

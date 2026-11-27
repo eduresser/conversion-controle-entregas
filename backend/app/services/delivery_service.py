@@ -6,7 +6,7 @@ import math
 import re
 from typing import Any
 
-from sqlalchemy import cast, case, func, or_, select, text
+from sqlalchemy import String, cast, case, func, or_, select, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, selectinload
@@ -372,6 +372,110 @@ def get_metadata(db: Session, current_user: User) -> MetadataResponse:
 
 _YEAR_MONTH_PATTERN = re.compile(r"^(\d{4})-(0[1-9]|1[0-2])$")
 _QUALITY_FLAG_PATTERN = re.compile(r"^[a-z0-9_]{2,64}$")
+_VALID_DELIVERY_TYPES = {
+    DeliveryType.REPORT.value,
+    DeliveryType.ANALYSIS.value,
+    DeliveryType.CONTENT.value,
+}
+_VALID_DELIVERY_STATUSES = {
+    DeliveryStatus.PENDING_PLANNING.value,
+    DeliveryStatus.IN_PRODUCTION.value,
+    DeliveryStatus.PENDING_APPROVAL.value,
+    DeliveryStatus.CHANGES_REQUESTED.value,
+    DeliveryStatus.APPROVED.value,
+    DeliveryStatus.CANCELLED.value,
+}
+
+
+def _parse_positive_int_csv(raw: str | None, param_name: str) -> list[int]:
+    if raw is None or not raw.strip():
+        return []
+    result: list[int] = []
+    for part in raw.split(","):
+        token = part.strip()
+        if not token:
+            continue
+        if not token.isdigit() or int(token) <= 0:
+            raise ServiceError(
+                status_code=400,
+                user_message=f"Parâmetro '{param_name}' inválido. Informe IDs numéricos positivos separados por vírgula.",
+                context={param_name: raw},
+            )
+        val = int(token)
+        if val not in result:
+            result.append(val)
+    return result
+
+
+def _parse_squad_tokens_csv(raw: str | None) -> tuple[list[int], bool]:
+    if raw is None or not raw.strip():
+        return [], False
+    ids: list[int] = []
+    include_none = False
+    for part in raw.split(","):
+        token = part.strip().lower()
+        if not token:
+            continue
+        if token == "none":
+            include_none = True
+            continue
+        if not token.isdigit() or int(token) <= 0:
+            raise ServiceError(
+                status_code=400,
+                user_message="Parâmetro 'squad_ids' inválido. Informe IDs positivos ou 'none'.",
+                context={"squad_ids": raw},
+            )
+        val = int(token)
+        if val not in ids:
+            ids.append(val)
+    return ids, include_none
+
+
+def _parse_assignee_tokens_csv(raw: str | None) -> tuple[list[int], bool, bool]:
+    if raw is None or not raw.strip():
+        return [], False, False
+    ids: list[int] = []
+    include_none = False
+    include_inactive = False
+    for part in raw.split(","):
+        token = part.strip().lower()
+        if not token:
+            continue
+        if token == "none":
+            include_none = True
+            continue
+        if token == "inactive":
+            include_inactive = True
+            continue
+        if not token.isdigit() or int(token) <= 0:
+            raise ServiceError(
+                status_code=400,
+                user_message="Parâmetro 'assignee_ids' inválido. Informe IDs positivos, 'none' ou 'inactive'.",
+                context={"assignee_ids": raw},
+            )
+        val = int(token)
+        if val not in ids:
+            ids.append(val)
+    return ids, include_none, include_inactive
+
+
+def _parse_enum_csv(raw: str | None, allowed: set[str], param_name: str) -> list[str]:
+    if raw is None or not raw.strip():
+        return []
+    values: list[str] = []
+    for part in raw.split(","):
+        token = part.strip()
+        if not token:
+            continue
+        if token not in allowed:
+            raise ServiceError(
+                status_code=400,
+                user_message=f"Parâmetro '{param_name}' contém valor inválido: '{token}'.",
+                context={param_name: raw, "allowed": sorted(allowed)},
+            )
+        if token not in values:
+            values.append(token)
+    return values
 
 
 def _parse_requested_month_bounds(requested_month: str | None) -> tuple[date, date] | None:
@@ -407,15 +511,64 @@ def _clean_quality_flag(quality_flag: str | None) -> str | None:
 
 _FACT_FILTER_CLAUSE = """
     NOT :block_client_quality_flag
-    AND (CAST(:client_id AS INTEGER) IS NULL OR f.client_key = CAST(:client_id AS INTEGER))
-    AND (NOT :unassigned_squad_only OR f.squad_key IS NULL)
-    AND (CAST(:squad_id AS INTEGER) IS NULL OR f.squad_key = CAST(:squad_id AS INTEGER))
-    AND (CAST(:assignee_id AS INTEGER) IS NULL OR f.assignee_key = CAST(:assignee_id AS INTEGER))
-    AND (CAST(:delivery_type AS VARCHAR) IS NULL OR f.delivery_type_key = CAST(:delivery_type AS VARCHAR))
-    AND (CAST(:status AS VARCHAR) IS NULL OR f.status_key = CAST(:status AS VARCHAR))
+    AND (NOT :filter_clients OR f.client_key = ANY(CAST(:client_ids AS INTEGER[])))
+    AND (
+        NOT :filter_squads
+        OR (:include_unassigned_squad AND f.squad_key IS NULL)
+        OR (CARDINALITY(CAST(:squad_ids AS INTEGER[])) > 0 AND f.squad_key = ANY(CAST(:squad_ids AS INTEGER[])))
+    )
+    AND (
+        NOT :filter_assignees
+        OR (:include_unassigned_assignee AND f.assignee_key IS NULL)
+        OR (
+            :include_inactive_assignee
+            AND EXISTS (
+                SELECT 1 FROM assignees ax
+                WHERE ax.id = f.assignee_key AND ax.is_active = FALSE
+            )
+        )
+        OR (CARDINALITY(CAST(:assignee_ids AS INTEGER[])) > 0 AND f.assignee_key = ANY(CAST(:assignee_ids AS INTEGER[])))
+    )
+    AND (NOT :filter_types OR f.delivery_type_key = ANY(CAST(:delivery_types AS TEXT[])))
+    AND (NOT :filter_statuses OR f.status_key = ANY(CAST(:statuses AS TEXT[])))
     AND (
         CAST(:month_start AS DATE) IS NULL
         OR (f.requested_date_key >= CAST(:month_start AS DATE) AND f.requested_date_key < CAST(:month_end AS DATE))
+    )
+    AND (CAST(:requested_from AS DATE) IS NULL OR f.requested_date_key >= CAST(:requested_from AS DATE))
+    AND (CAST(:requested_to AS DATE) IS NULL OR f.requested_date_key <= CAST(:requested_to AS DATE))
+    AND (CAST(:due_from AS DATE) IS NULL OR (f.due_date_key IS NOT NULL AND f.due_date_key >= CAST(:due_from AS DATE)))
+    AND (CAST(:due_to AS DATE) IS NULL OR (f.due_date_key IS NOT NULL AND f.due_date_key <= CAST(:due_to AS DATE)))
+    AND (CAST(:revisions_min AS INTEGER) IS NULL OR COALESCE(f.revision_count, 0) >= CAST(:revisions_min AS INTEGER))
+    AND (CAST(:revisions_max AS INTEGER) IS NULL OR COALESCE(f.revision_count, 0) <= CAST(:revisions_max AS INTEGER))
+    AND (CAST(:id_min AS INTEGER) IS NULL OR COALESCE(f.legacy_id, f.delivery_id) >= CAST(:id_min AS INTEGER))
+    AND (CAST(:id_max AS INTEGER) IS NULL OR COALESCE(f.legacy_id, f.delivery_id) <= CAST(:id_max AS INTEGER))
+    AND (
+        CAST(:id_search_like AS VARCHAR) IS NULL
+        OR CAST(COALESCE(f.legacy_id, f.delivery_id) AS TEXT) ILIKE CAST(:id_search_like AS VARCHAR)
+        OR CAST(f.delivery_id AS TEXT) ILIKE CAST(:id_search_like AS VARCHAR)
+    )
+    AND (
+        CAST(:title_like AS VARCHAR) IS NULL
+        OR f.title ILIKE CAST(:title_like AS VARCHAR)
+        OR COALESCE(f.raw_subtype, '') ILIKE CAST(:title_like AS VARCHAR)
+    )
+    AND (
+        CAST(:has_delivery_url AS BOOLEAN) IS NULL
+        OR (
+            CAST(:has_delivery_url AS BOOLEAN) = TRUE
+            AND EXISTS (
+                SELECT 1 FROM deliveries dx
+                WHERE dx.id = f.delivery_id AND dx.delivery_url IS NOT NULL AND dx.delivery_url <> ''
+            )
+        )
+        OR (
+            CAST(:has_delivery_url AS BOOLEAN) = FALSE
+            AND NOT EXISTS (
+                SELECT 1 FROM deliveries dx
+                WHERE dx.id = f.delivery_id AND dx.delivery_url IS NOT NULL AND dx.delivery_url <> ''
+            )
+        )
     )
     AND (
         CAST(:quality_flag AS VARCHAR) IS NULL
@@ -442,12 +595,26 @@ def _build_fact_filter_context(
     *,
     reference_date: date | None = None,
     client_id: int | None = None,
+    client_ids: str | None = None,
     squad_id: int | None = None,
+    squad_ids: str | None = None,
     unassigned_squad_only: bool = False,
     assignee_id: int | None = None,
+    assignee_ids: str | None = None,
     delivery_type: str | None = None,
     status: str | None = None,
     requested_month: str | None = None,
+    requested_from: date | None = None,
+    requested_to: date | None = None,
+    due_from: date | None = None,
+    due_to: date | None = None,
+    revisions_min: int | None = None,
+    revisions_max: int | None = None,
+    id_min: int | None = None,
+    id_max: int | None = None,
+    id_search: str | None = None,
+    title_search: str | None = None,
+    has_delivery_url: bool | None = None,
     quality_flag: str | None = None,
     search: str | None = None,
 ) -> tuple[date, bool, int | None, dict[str, Any]]:
@@ -457,12 +624,55 @@ def _build_fact_filter_context(
     month_bounds = _parse_requested_month_bounds(requested_month)
     cleaned_quality_flag = _clean_quality_flag(quality_flag)
 
-    effective_squad_id = squad_id if (is_analyst and not unassigned_squad_only) else None
-    effective_unassigned_squad = bool(is_analyst and unassigned_squad_only)
-    effective_assignee_id = assignee_id if is_analyst else None
+    parsed_client_ids = _parse_positive_int_csv(client_ids, "client_ids")
+    if not is_analyst:
+        effective_client_ids = [scoped_client_id] if scoped_client_id is not None else []
+        filter_clients = True
+    else:
+        combined_clients = list(parsed_client_ids)
+        if client_id is not None and client_id not in combined_clients:
+            combined_clients.append(client_id)
+        effective_client_ids = combined_clients
+        filter_clients = len(effective_client_ids) > 0
+
+    parsed_squad_ids, csv_unassigned_squad = _parse_squad_tokens_csv(squad_ids)
+    if is_analyst:
+        combined_squads = list(parsed_squad_ids)
+        if squad_id is not None and not unassigned_squad_only and squad_id not in combined_squads:
+            combined_squads.append(squad_id)
+        effective_unassigned_squad = bool(unassigned_squad_only or csv_unassigned_squad)
+        effective_squad_ids = combined_squads
+        filter_squads = effective_unassigned_squad or len(effective_squad_ids) > 0
+    else:
+        effective_squad_ids = []
+        effective_unassigned_squad = False
+        filter_squads = False
+
+    parsed_assignee_ids, csv_unassigned_assignee, csv_inactive_assignee = _parse_assignee_tokens_csv(
+        assignee_ids
+    )
+    if is_analyst:
+        combined_assignees = list(parsed_assignee_ids)
+        if assignee_id is not None and assignee_id not in combined_assignees:
+            combined_assignees.append(assignee_id)
+        effective_assignee_ids = combined_assignees
+        effective_unassigned_assignee = csv_unassigned_assignee
+        effective_inactive_assignee = csv_inactive_assignee
+        filter_assignees = (
+            effective_unassigned_assignee
+            or effective_inactive_assignee
+            or len(effective_assignee_ids) > 0
+        )
+    else:
+        effective_assignee_ids = []
+        effective_unassigned_assignee = False
+        effective_inactive_assignee = False
+        filter_assignees = False
+
+    parsed_types = _parse_enum_csv(delivery_type, _VALID_DELIVERY_TYPES, "delivery_type")
+    parsed_statuses = _parse_enum_csv(status, _VALID_DELIVERY_STATUSES, "status")
+
     effective_quality_flag = cleaned_quality_flag if is_analyst else None
-    effective_type = delivery_type.strip() if delivery_type and delivery_type.strip() else None
-    effective_status = status.strip() if status and status.strip() else None
     cleaned_search = search.strip() if search and search.strip() else None
     search_like = f"%{cleaned_search}%" if cleaned_search else None
     numeric_search = (
@@ -471,16 +681,44 @@ def _build_fact_filter_context(
         else None
     )
 
+    cleaned_title = title_search.strip() if title_search and title_search.strip() else None
+    title_like = f"%{cleaned_title}%" if cleaned_title else None
+
+    cleaned_id_search = (
+        id_search.strip().lstrip("#").strip()
+        if id_search and id_search.strip().lstrip("#").strip()
+        else None
+    )
+    id_search_like = f"%{cleaned_id_search}%" if cleaned_id_search else None
+
     params: dict[str, Any] = {
         "ref_date": resolved_ref,
-        "client_id": scoped_client_id,
-        "squad_id": effective_squad_id,
-        "unassigned_squad_only": effective_unassigned_squad,
-        "assignee_id": effective_assignee_id,
-        "delivery_type": effective_type,
-        "status": effective_status,
+        "filter_clients": filter_clients,
+        "client_ids": effective_client_ids,
+        "filter_squads": filter_squads,
+        "squad_ids": effective_squad_ids,
+        "include_unassigned_squad": effective_unassigned_squad,
+        "filter_assignees": filter_assignees,
+        "assignee_ids": effective_assignee_ids,
+        "include_unassigned_assignee": effective_unassigned_assignee,
+        "include_inactive_assignee": effective_inactive_assignee,
+        "filter_types": len(parsed_types) > 0,
+        "delivery_types": parsed_types,
+        "filter_statuses": len(parsed_statuses) > 0,
+        "statuses": parsed_statuses,
         "month_start": month_bounds[0] if month_bounds else None,
         "month_end": month_bounds[1] if month_bounds else None,
+        "requested_from": requested_from,
+        "requested_to": requested_to,
+        "due_from": due_from,
+        "due_to": due_to,
+        "revisions_min": revisions_min,
+        "revisions_max": revisions_max,
+        "id_min": id_min,
+        "id_max": id_max,
+        "id_search_like": id_search_like,
+        "title_like": title_like,
+        "has_delivery_url": has_delivery_url,
         "quality_flag": effective_quality_flag,
         "block_client_quality_flag": bool(cleaned_quality_flag and not is_analyst),
         "search_like": search_like,
@@ -489,52 +727,117 @@ def _build_fact_filter_context(
     return resolved_ref, is_analyst, scoped_client_id, params
 
 
+_CLIENT_SUMMARIES_CTE = f"""
+    WITH client_metrics AS (
+        SELECT
+            dc.client_key AS client_id,
+            dc.client_name,
+            COUNT(f.delivery_id) AS total_deliveries,
+            COUNT(f.delivery_id) FILTER (WHERE NOT ds.is_terminal) AS open_deliveries,
+            COUNT(f.delivery_id) FILTER (
+                WHERE NOT ds.is_terminal
+                  AND f.due_date_key IS NOT NULL
+                  AND f.due_date_key < :ref_date
+            ) AS currently_overdue,
+            COUNT(f.delivery_id) FILTER (
+                WHERE f.status_key IN ('pending_planning', 'pending_approval')
+            ) AS awaiting_client_action,
+            ROUND(
+                100.0 * COUNT(f.delivery_id) FILTER (
+                    WHERE f.status_key = 'approved'
+                      AND f.due_date_key IS NOT NULL
+                      AND f.delivered_date_key IS NOT NULL
+                      AND f.delivered_date_key <= f.due_date_key
+                ) / NULLIF(
+                    COUNT(f.delivery_id) FILTER (
+                        WHERE f.status_key = 'approved'
+                          AND f.due_date_key IS NOT NULL
+                          AND f.delivered_date_key IS NOT NULL
+                    ),
+                    0
+                ),
+                1
+            ) AS on_time_rate_pct
+        FROM dim_client dc
+        JOIN fact_deliveries f ON f.client_key = dc.client_key
+        JOIN dim_status ds ON ds.status_key = f.status_key
+        WHERE {_FACT_FILTER_CLAUSE}
+        GROUP BY dc.client_key, dc.client_name
+    )
+"""
+
+_CLIENT_SUMMARIES_POST_FILTER = """
+    (NOT :filter_table_clients OR cm.client_id = ANY(CAST(:table_client_ids AS INTEGER[])))
+    AND (CAST(:table_client_like AS VARCHAR) IS NULL OR cm.client_name ILIKE CAST(:table_client_like AS VARCHAR))
+    AND (CAST(:open_min AS INTEGER) IS NULL OR cm.open_deliveries >= CAST(:open_min AS INTEGER))
+    AND (CAST(:open_max AS INTEGER) IS NULL OR cm.open_deliveries <= CAST(:open_max AS INTEGER))
+    AND (CAST(:overdue_min AS INTEGER) IS NULL OR cm.currently_overdue >= CAST(:overdue_min AS INTEGER))
+    AND (CAST(:overdue_max AS INTEGER) IS NULL OR cm.currently_overdue <= CAST(:overdue_max AS INTEGER))
+    AND (CAST(:awaiting_min AS INTEGER) IS NULL OR cm.awaiting_client_action >= CAST(:awaiting_min AS INTEGER))
+    AND (CAST(:awaiting_max AS INTEGER) IS NULL OR cm.awaiting_client_action <= CAST(:awaiting_max AS INTEGER))
+    AND (CAST(:ontime_min AS NUMERIC) IS NULL OR (cm.on_time_rate_pct IS NOT NULL AND cm.on_time_rate_pct >= CAST(:ontime_min AS NUMERIC)))
+    AND (CAST(:ontime_max AS NUMERIC) IS NULL OR (cm.on_time_rate_pct IS NOT NULL AND cm.on_time_rate_pct <= CAST(:ontime_max AS NUMERIC)))
+"""
+
+
+def _default_client_table_params() -> dict[str, Any]:
+    return {
+        "filter_table_clients": False,
+        "table_client_ids": [],
+        "table_client_like": None,
+        "open_min": None,
+        "open_max": None,
+        "overdue_min": None,
+        "overdue_max": None,
+        "awaiting_min": None,
+        "awaiting_max": None,
+        "ontime_min": None,
+        "ontime_max": None,
+    }
+
+
+def _resolve_client_summary_order_sql(sort_by: str, sort_dir: str) -> str:
+    direction = "DESC" if sort_dir == "desc" else "ASC"
+    nulls_clause = "NULLS LAST"
+    if sort_by == "client_name":
+        return f"cm.client_name {direction}, cm.client_id ASC"
+    if sort_by == "open_deliveries":
+        return f"cm.open_deliveries {direction}, cm.currently_overdue DESC, cm.client_name ASC"
+    if sort_by == "currently_overdue":
+        return f"cm.currently_overdue {direction}, cm.open_deliveries DESC, cm.client_name ASC"
+    if sort_by == "awaiting_client_action":
+        return f"cm.awaiting_client_action {direction}, cm.currently_overdue DESC, cm.client_name ASC"
+    if sort_by == "on_time_rate_pct":
+        return f"cm.on_time_rate_pct {direction} {nulls_clause}, cm.currently_overdue DESC, cm.client_name ASC"
+    return "cm.currently_overdue DESC, cm.open_deliveries DESC, cm.total_deliveries DESC, cm.client_name ASC, cm.client_id ASC"
+
+
 def _query_client_summaries(
     db: Session,
     params: dict[str, Any],
     *,
     limit: int,
     offset: int = 0,
+    sort_by: str = "default",
+    sort_dir: str = "desc",
 ) -> list[ClientSummaryItem]:
-    query_params = {**params, "row_limit": limit, "row_offset": offset}
+    order_sql = _resolve_client_summary_order_sql(sort_by, sort_dir)
+    query_params = {**_default_client_table_params(), **params, "row_limit": limit, "row_offset": offset}
     client_rows = db.execute(
         text(
             f"""
+            {_CLIENT_SUMMARIES_CTE}
             SELECT
-                dc.client_key AS client_id,
-                dc.client_name,
-                COUNT(f.delivery_id) AS total_deliveries,
-                COUNT(f.delivery_id) FILTER (WHERE NOT ds.is_terminal) AS open_deliveries,
-                COUNT(f.delivery_id) FILTER (
-                    WHERE NOT ds.is_terminal
-                      AND f.due_date_key IS NOT NULL
-                      AND f.due_date_key < :ref_date
-                ) AS currently_overdue,
-                COUNT(f.delivery_id) FILTER (
-                    WHERE f.status_key IN ('pending_planning', 'pending_approval')
-                ) AS awaiting_client_action,
-                ROUND(
-                    100.0 * COUNT(f.delivery_id) FILTER (
-                        WHERE f.status_key = 'approved'
-                          AND f.due_date_key IS NOT NULL
-                          AND f.delivered_date_key IS NOT NULL
-                          AND f.delivered_date_key <= f.due_date_key
-                    ) / NULLIF(
-                        COUNT(f.delivery_id) FILTER (
-                            WHERE f.status_key = 'approved'
-                              AND f.due_date_key IS NOT NULL
-                              AND f.delivered_date_key IS NOT NULL
-                        ),
-                        0
-                    ),
-                    1
-                ) AS on_time_rate_pct
-            FROM dim_client dc
-            JOIN fact_deliveries f ON f.client_key = dc.client_key
-            JOIN dim_status ds ON ds.status_key = f.status_key
-            WHERE {_FACT_FILTER_CLAUSE}
-            GROUP BY dc.client_key, dc.client_name
-            ORDER BY currently_overdue DESC, open_deliveries DESC, total_deliveries DESC, dc.client_name ASC, dc.client_key ASC
+                cm.client_id,
+                cm.client_name,
+                cm.total_deliveries,
+                cm.open_deliveries,
+                cm.currently_overdue,
+                cm.awaiting_client_action,
+                cm.on_time_rate_pct
+            FROM client_metrics cm
+            WHERE {_CLIENT_SUMMARIES_POST_FILTER}
+            ORDER BY {order_sql}
             LIMIT :row_limit OFFSET :row_offset
             """
         ),
@@ -565,39 +868,97 @@ def list_dashboard_clients(
     page_size: int = 10,
     reference_date: date | None = None,
     client_id: int | None = None,
+    client_ids: str | None = None,
     squad_id: int | None = None,
+    squad_ids: str | None = None,
     unassigned_squad_only: bool = False,
     assignee_id: int | None = None,
+    assignee_ids: str | None = None,
     delivery_type: str | None = None,
     status: str | None = None,
     requested_month: str | None = None,
+    requested_from: date | None = None,
+    requested_to: date | None = None,
+    due_from: date | None = None,
+    due_to: date | None = None,
+    revisions_min: int | None = None,
+    revisions_max: int | None = None,
+    id_min: int | None = None,
+    id_max: int | None = None,
+    id_search: str | None = None,
+    title_search: str | None = None,
+    has_delivery_url: bool | None = None,
     quality_flag: str | None = None,
     search: str | None = None,
+    table_client_ids: str | None = None,
+    table_client_search: str | None = None,
+    open_min: int | None = None,
+    open_max: int | None = None,
+    overdue_min: int | None = None,
+    overdue_max: int | None = None,
+    awaiting_min: int | None = None,
+    awaiting_max: int | None = None,
+    ontime_min: float | None = None,
+    ontime_max: float | None = None,
+    sort_by: str = "default",
+    sort_dir: str = "desc",
 ) -> PaginatedClientSummariesResponse:
     _ensure_analyst_role(current_user, action="list_dashboard_clients")
-    resolved_ref, _, _, params = _build_fact_filter_context(
+    resolved_ref, _, _, base_params = _build_fact_filter_context(
         current_user,
         reference_date=reference_date,
         client_id=client_id,
+        client_ids=client_ids,
         squad_id=squad_id,
+        squad_ids=squad_ids,
         unassigned_squad_only=unassigned_squad_only,
         assignee_id=assignee_id,
+        assignee_ids=assignee_ids,
         delivery_type=delivery_type,
         status=status,
         requested_month=requested_month,
+        requested_from=requested_from,
+        requested_to=requested_to,
+        due_from=due_from,
+        due_to=due_to,
+        revisions_min=revisions_min,
+        revisions_max=revisions_max,
+        id_min=id_min,
+        id_max=id_max,
+        id_search=id_search,
+        title_search=title_search,
+        has_delivery_url=has_delivery_url,
         quality_flag=quality_flag,
         search=search,
     )
+
+    parsed_table_clients = _parse_positive_int_csv(table_client_ids, "table_client_ids")
+    cleaned_table_search = (
+        table_client_search.strip() if table_client_search and table_client_search.strip() else None
+    )
+    params = {
+        **base_params,
+        "filter_table_clients": len(parsed_table_clients) > 0,
+        "table_client_ids": parsed_table_clients,
+        "table_client_like": f"%{cleaned_table_search}%" if cleaned_table_search else None,
+        "open_min": open_min,
+        "open_max": open_max,
+        "overdue_min": overdue_min,
+        "overdue_max": overdue_max,
+        "awaiting_min": awaiting_min,
+        "awaiting_max": awaiting_max,
+        "ontime_min": ontime_min,
+        "ontime_max": ontime_max,
+    }
 
     total = int(
         db.execute(
             text(
                 f"""
-                SELECT COUNT(DISTINCT dc.client_key) AS total_clients
-                FROM dim_client dc
-                JOIN fact_deliveries f ON f.client_key = dc.client_key
-                JOIN dim_status ds ON ds.status_key = f.status_key
-                WHERE {_FACT_FILTER_CLAUSE}
+                {_CLIENT_SUMMARIES_CTE}
+                SELECT COUNT(*) AS total_clients
+                FROM client_metrics cm
+                WHERE {_CLIENT_SUMMARIES_POST_FILTER}
                 """
             ),
             params,
@@ -610,6 +971,8 @@ def list_dashboard_clients(
         params,
         limit=page_size,
         offset=(page - 1) * page_size,
+        sort_by=sort_by,
+        sort_dir=sort_dir,
     )
 
     return PaginatedClientSummariesResponse(
@@ -627,12 +990,26 @@ def get_dashboard_summary(
     current_user: User,
     reference_date: date | None = None,
     client_id: int | None = None,
+    client_ids: str | None = None,
     squad_id: int | None = None,
+    squad_ids: str | None = None,
     unassigned_squad_only: bool = False,
     assignee_id: int | None = None,
+    assignee_ids: str | None = None,
     delivery_type: str | None = None,
     status: str | None = None,
     requested_month: str | None = None,
+    requested_from: date | None = None,
+    requested_to: date | None = None,
+    due_from: date | None = None,
+    due_to: date | None = None,
+    revisions_min: int | None = None,
+    revisions_max: int | None = None,
+    id_min: int | None = None,
+    id_max: int | None = None,
+    id_search: str | None = None,
+    title_search: str | None = None,
+    has_delivery_url: bool | None = None,
     quality_flag: str | None = None,
     search: str | None = None,
 ) -> DashboardSummaryResponse:
@@ -640,12 +1017,26 @@ def get_dashboard_summary(
         current_user,
         reference_date=reference_date,
         client_id=client_id,
+        client_ids=client_ids,
         squad_id=squad_id,
+        squad_ids=squad_ids,
         unassigned_squad_only=unassigned_squad_only,
         assignee_id=assignee_id,
+        assignee_ids=assignee_ids,
         delivery_type=delivery_type,
         status=status,
         requested_month=requested_month,
+        requested_from=requested_from,
+        requested_to=requested_to,
+        due_from=due_from,
+        due_to=due_to,
+        revisions_min=revisions_min,
+        revisions_max=revisions_max,
+        id_min=id_min,
+        id_max=id_max,
+        id_search=id_search,
+        title_search=title_search,
+        has_delivery_url=has_delivery_url,
         quality_flag=quality_flag,
         search=search,
     )
@@ -923,7 +1314,12 @@ def get_dashboard_summary(
     )
 
 
-def _build_delivery_order_clauses(sort_by: str, sort_dir: str) -> list[Any]:
+def _build_delivery_order_clauses(
+    sort_by: str,
+    sort_dir: str,
+    *,
+    is_analyst: bool = True,
+) -> list[Any]:
     is_desc = sort_dir == "desc"
     if sort_by == "due_date":
         primary = Delivery.due_date.desc().nulls_last() if is_desc else Delivery.due_date.asc().nulls_last()
@@ -938,8 +1334,27 @@ def _build_delivery_order_clauses(sort_by: str, sort_dir: str) -> list[Any]:
             else Delivery.delivered_date.asc().nulls_last()
         )
         return [primary, Delivery.id.desc()]
-    if sort_by == "client":
+    if sort_by == "client" and is_analyst:
         primary = Client.name.desc() if is_desc else Client.name.asc()
+        return [primary, Delivery.due_date.asc().nulls_last(), Delivery.id.desc()]
+    if sort_by == "owner" and is_analyst:
+        primary = (
+            Assignee.name.desc().nulls_last()
+            if is_desc
+            else Assignee.name.asc().nulls_last()
+        )
+        return [primary, Delivery.due_date.asc().nulls_last(), Delivery.id.desc()]
+    if sort_by == "title":
+        title_expr = func.lower(Delivery.title)
+        primary = title_expr.desc() if is_desc else title_expr.asc()
+        return [primary, Delivery.id.desc()]
+    if sort_by == "type":
+        type_expr = case(
+            (Delivery.delivery_type == DeliveryType.ANALYSIS.value, 1),
+            (Delivery.delivery_type == DeliveryType.CONTENT.value, 2),
+            else_=3,
+        )
+        primary = type_expr.desc() if is_desc else type_expr.asc()
         return [primary, Delivery.due_date.asc().nulls_last(), Delivery.id.desc()]
     if sort_by == "status":
         funnel_expr = case(
@@ -953,11 +1368,8 @@ def _build_delivery_order_clauses(sort_by: str, sort_dir: str) -> list[Any]:
         primary = funnel_expr.desc() if is_desc else funnel_expr.asc()
         return [primary, Delivery.due_date.asc().nulls_last(), Delivery.id.desc()]
     if sort_by == "revisions":
-        primary = (
-            Delivery.revision_count.desc().nulls_last()
-            if is_desc
-            else Delivery.revision_count.asc().nulls_last()
-        )
+        rev_expr = func.coalesce(Delivery.revision_count, 0)
+        primary = rev_expr.desc() if is_desc else rev_expr.asc()
         return [primary, Delivery.id.desc()]
     if sort_by == "id":
         code_expr = func.coalesce(Delivery.legacy_id, Delivery.id)
@@ -978,12 +1390,26 @@ def list_deliveries(
     page_size: int = 25,
     search: str | None = None,
     client_id: int | None = None,
+    client_ids: str | None = None,
     squad_id: int | None = None,
+    squad_ids: str | None = None,
     unassigned_squad_only: bool = False,
     assignee_id: int | None = None,
+    assignee_ids: str | None = None,
     delivery_type: str | None = None,
     status: str | None = None,
     requested_month: str | None = None,
+    requested_from: date | None = None,
+    requested_to: date | None = None,
+    due_from: date | None = None,
+    due_to: date | None = None,
+    revisions_min: int | None = None,
+    revisions_max: int | None = None,
+    id_min: int | None = None,
+    id_max: int | None = None,
+    id_search: str | None = None,
+    title_search: str | None = None,
+    has_delivery_url: bool | None = None,
     overdue_only: bool = False,
     on_track_only: bool = False,
     delivered_late_only: bool = False,
@@ -1005,6 +1431,14 @@ def list_deliveries(
     month_bounds = _parse_requested_month_bounds(requested_month)
     cleaned_quality_flag = _clean_quality_flag(quality_flag)
 
+    parsed_client_ids = _parse_positive_int_csv(client_ids, "client_ids")
+    parsed_squad_ids, csv_unassigned_squad = _parse_squad_tokens_csv(squad_ids)
+    parsed_assignee_ids, csv_unassigned_assignee, csv_inactive_assignee = _parse_assignee_tokens_csv(
+        assignee_ids
+    )
+    parsed_types = _parse_enum_csv(delivery_type, _VALID_DELIVERY_TYPES, "delivery_type")
+    parsed_statuses = _parse_enum_csv(status, _VALID_DELIVERY_STATUSES, "status")
+
     stmt = (
         select(Delivery)
         .join(Delivery.client)
@@ -1016,23 +1450,93 @@ def list_deliveries(
         )
     )
 
-    if scoped_client_id is not None:
+    if not is_analyst:
         stmt = stmt.where(Delivery.client_id == scoped_client_id)
-    if unassigned_squad_only and is_analyst:
-        stmt = stmt.where(Delivery.squad_id.is_(None))
-    elif squad_id is not None and is_analyst:
-        stmt = stmt.where(Delivery.squad_id == squad_id)
-    if assignee_id is not None and is_analyst:
-        stmt = stmt.where(Delivery.assignee_id == assignee_id)
-    if delivery_type is not None and delivery_type.strip():
-        stmt = stmt.where(Delivery.delivery_type == delivery_type.strip())
-    if status is not None and status.strip():
-        stmt = stmt.where(Delivery.status == status.strip())
+    else:
+        combined_clients = list(parsed_client_ids)
+        if client_id is not None and client_id not in combined_clients:
+            combined_clients.append(client_id)
+        if combined_clients:
+            stmt = stmt.where(Delivery.client_id.in_(combined_clients))
+
+    if is_analyst:
+        combined_squads = list(parsed_squad_ids)
+        if squad_id is not None and not unassigned_squad_only and squad_id not in combined_squads:
+            combined_squads.append(squad_id)
+        include_null_squad = bool(unassigned_squad_only or csv_unassigned_squad)
+        if combined_squads and include_null_squad:
+            stmt = stmt.where(or_(Delivery.squad_id.in_(combined_squads), Delivery.squad_id.is_(None)))
+        elif include_null_squad:
+            stmt = stmt.where(Delivery.squad_id.is_(None))
+        elif combined_squads:
+            stmt = stmt.where(Delivery.squad_id.in_(combined_squads))
+
+        combined_assignees = list(parsed_assignee_ids)
+        if assignee_id is not None and assignee_id not in combined_assignees:
+            combined_assignees.append(assignee_id)
+        assignee_clauses = []
+        if combined_assignees:
+            assignee_clauses.append(Delivery.assignee_id.in_(combined_assignees))
+        if csv_unassigned_assignee:
+            assignee_clauses.append(Delivery.assignee_id.is_(None))
+        if csv_inactive_assignee:
+            assignee_clauses.append(Assignee.is_active.is_(False))
+        if assignee_clauses:
+            stmt = stmt.where(or_(*assignee_clauses))
+
+    if parsed_types:
+        stmt = stmt.where(Delivery.delivery_type.in_(parsed_types))
+    if parsed_statuses:
+        stmt = stmt.where(Delivery.status.in_(parsed_statuses))
+
     if month_bounds is not None:
         stmt = stmt.where(
             Delivery.requested_date >= month_bounds[0],
             Delivery.requested_date < month_bounds[1],
         )
+    if requested_from is not None:
+        stmt = stmt.where(Delivery.requested_date >= requested_from)
+    if requested_to is not None:
+        stmt = stmt.where(Delivery.requested_date <= requested_to)
+    if due_from is not None:
+        stmt = stmt.where(Delivery.due_date.is_not(None), Delivery.due_date >= due_from)
+    if due_to is not None:
+        stmt = stmt.where(Delivery.due_date.is_not(None), Delivery.due_date <= due_to)
+
+    if revisions_min is not None:
+        stmt = stmt.where(func.coalesce(Delivery.revision_count, 0) >= revisions_min)
+    if revisions_max is not None:
+        stmt = stmt.where(func.coalesce(Delivery.revision_count, 0) <= revisions_max)
+
+    code_col = func.coalesce(Delivery.legacy_id, Delivery.id)
+    if id_min is not None:
+        stmt = stmt.where(code_col >= id_min)
+    if id_max is not None:
+        stmt = stmt.where(code_col <= id_max)
+    if id_search is not None and id_search.strip().lstrip("#").strip():
+        cleaned_id_q = id_search.strip().lstrip("#").strip()
+        id_like = f"%{cleaned_id_q}%"
+        stmt = stmt.where(
+            or_(
+                cast(code_col, String).ilike(id_like),
+                cast(Delivery.id, String).ilike(id_like),
+            )
+        )
+
+    if title_search is not None and title_search.strip():
+        t_like = f"%{title_search.strip()}%"
+        stmt = stmt.where(
+            or_(
+                Delivery.title.ilike(t_like),
+                Delivery.raw_subtype.ilike(t_like),
+            )
+        )
+
+    if has_delivery_url is True:
+        stmt = stmt.where(Delivery.delivery_url.is_not(None), Delivery.delivery_url != "")
+    elif has_delivery_url is False:
+        stmt = stmt.where(or_(Delivery.delivery_url.is_(None), Delivery.delivery_url == ""))
+
     if open_only:
         stmt = stmt.where(Delivery.status.notin_(TERMINAL_STATUSES))
 
@@ -1130,7 +1634,11 @@ def list_deliveries(
     total = int(db.scalar(select(func.count()).select_from(stmt.subquery())) or 0)
     total_pages = max(1, math.ceil(total / page_size)) if total > 0 else 0
 
-    order_clauses = _build_delivery_order_clauses(sort_by=sort_by, sort_dir=sort_dir)
+    order_clauses = _build_delivery_order_clauses(
+        sort_by=sort_by,
+        sort_dir=sort_dir,
+        is_analyst=is_analyst,
+    )
     ordered_stmt = stmt.order_by(*order_clauses).offset((page - 1) * page_size).limit(page_size)
 
     deliveries = list(db.scalars(ordered_stmt).all())

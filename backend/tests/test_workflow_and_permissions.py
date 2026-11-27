@@ -1490,3 +1490,193 @@ def test_logical_action_inbox_stages_are_mutually_exclusive_and_match_analyst_ac
         params={"has_active_assignee_only": "true"},
     ).json()
     assert client_active_probe["total"] == 0
+
+
+def test_excel_multi_column_filters_sorts_summary_sync_and_client_isolation(
+    api_client: TestClient,
+    db_session: Session,
+) -> None:
+    actors = _seed_operational_actors(db_session)
+    client_a: Client = actors["client_a"]  # type: ignore[assignment]
+    client_b: Client = actors["client_b"]  # type: ignore[assignment]
+    squad_azul: Squad = actors["squad_azul"]  # type: ignore[assignment]
+    ana: Assignee = actors["ana"]  # type: ignore[assignment]
+    bruno: Assignee = actors["bruno"]  # type: ignore[assignment]
+
+    client_c = Client(
+        name="Clínica Aurora",
+        slug="clinica-aurora",
+        contract_due_day=10,
+    )
+    db_session.add(client_c)
+    db_session.flush()
+
+    d1 = Delivery(
+        legacy_id=4101,
+        client_id=client_a.id,
+        squad_id=squad_azul.id,
+        assignee_id=ana.id,
+        delivery_type=DeliveryType.CONTENT.value,
+        title="Guia de SEO Técnico",
+        requested_date=date(2026, 10, 2),
+        due_date=date(2026, 10, 15),
+        delivered_date=date(2026, 10, 14),
+        delivery_url="https://docs.google.com/document/d/seo-guia",
+        status=DeliveryStatus.APPROVED.value,
+        planning_approval_status=ApprovalStatus.APPROVED.value,
+        final_approval_status=ApprovalStatus.APPROVED.value,
+        revision_count=2,
+        quality_flags=[],
+    )
+    d2 = Delivery(
+        legacy_id=4102,
+        client_id=client_b.id,
+        squad_id=None,
+        assignee_id=None,
+        delivery_type=DeliveryType.ANALYSIS.value,
+        title="Auditoria de Backlinks",
+        requested_date=date(2026, 10, 12),
+        due_date=date(2026, 10, 22),
+        status=DeliveryStatus.IN_PRODUCTION.value,
+        planning_approval_status=ApprovalStatus.APPROVED.value,
+        final_approval_status=ApprovalStatus.PENDING.value,
+        revision_count=0,
+        quality_flags=[],
+    )
+    d3 = Delivery(
+        legacy_id=4103,
+        client_id=client_c.id,
+        squad_id=squad_azul.id,
+        assignee_id=bruno.id,
+        delivery_type=DeliveryType.REPORT.value,
+        title="Relatório Executivo Q4",
+        requested_date=date(2026, 10, 20),
+        due_date=date(2026, 10, 28),
+        status=DeliveryStatus.PENDING_APPROVAL.value,
+        planning_approval_status=ApprovalStatus.NOT_APPLICABLE.value,
+        final_approval_status=ApprovalStatus.PENDING.value,
+        revision_count=1,
+        quality_flags=[],
+    )
+    db_session.add_all([d1, d2, d3])
+    db_session.commit()
+
+    analyst_headers = _login_headers(api_client, "analista@conversion.com.br")
+    client_a_headers = _login_headers(api_client, "cliente.vertice@conversion.com.br")
+
+    multi_filter_params = {
+        "client_ids": f"{client_a.id},{client_b.id}",
+        "squad_ids": f"{squad_azul.id},none",
+        "assignee_ids": f"{ana.id},none",
+        "delivery_type": "content,analysis",
+        "status": "approved,in_production",
+        "requested_from": "2026-10-01",
+        "requested_to": "2026-10-15",
+        "due_from": "2026-10-10",
+        "due_to": "2026-10-25",
+        "reference_date": "2026-10-31",
+    }
+    multi_res = api_client.get(
+        "/api/deliveries",
+        headers=analyst_headers,
+        params=multi_filter_params,
+    ).json()
+    assert multi_res["total"] == 2
+    assert {item["id"] for item in multi_res["items"]} == {d1.id, d2.id}
+
+    multi_summary = api_client.get(
+        "/api/dashboard/summary",
+        headers=analyst_headers,
+        params=multi_filter_params,
+    ).json()
+    assert multi_summary["total_deliveries"] == 2
+    assert multi_summary["approved_total"] == 1
+    assert multi_summary["open_deliveries"] == 1
+
+    rev_and_url = api_client.get(
+        "/api/deliveries",
+        headers=analyst_headers,
+        params={
+            "revisions_min": 1,
+            "revisions_max": 3,
+            "has_delivery_url": "true",
+            "title_search": "Guia",
+            "id_min": 4100,
+            "id_max": 4102,
+        },
+    ).json()
+    assert rev_and_url["total"] == 1
+    assert rev_and_url["items"][0]["id"] == d1.id
+
+    inactive_assignee_filter = api_client.get(
+        "/api/deliveries",
+        headers=analyst_headers,
+        params={"assignee_ids": "inactive"},
+    ).json()
+    assert [item["id"] for item in inactive_assignee_filter["items"]] == [d3.id]
+
+    sorted_by_title = api_client.get(
+        "/api/deliveries",
+        headers=analyst_headers,
+        params={"sort_by": "title", "sort_dir": "asc"},
+    ).json()
+    assert [item["title"] for item in sorted_by_title["items"]] == [
+        "Auditoria de Backlinks",
+        "Guia de SEO Técnico",
+        "Relatório Executivo Q4",
+    ]
+
+    sorted_by_type = api_client.get(
+        "/api/deliveries",
+        headers=analyst_headers,
+        params={"sort_by": "type", "sort_dir": "asc"},
+    ).json()
+    assert [item["delivery_type"] for item in sorted_by_type["items"]] == [
+        "analysis",
+        "content",
+        "report",
+    ]
+
+    clients_filtered = api_client.get(
+        "/api/dashboard/clients",
+        headers=analyst_headers,
+        params={
+            "overdue_min": 1,
+            "sort_by": "client_name",
+            "sort_dir": "asc",
+            "reference_date": "2026-10-31",
+        },
+    ).json()
+    assert clients_filtered["total"] == 2
+    assert [c["client_name"] for c in clients_filtered["items"]] == [
+        "Clínica Aurora",
+        "TechNova Software",
+    ]
+
+    spoofed_client = api_client.get(
+        "/api/deliveries",
+        headers=client_a_headers,
+        params={
+            "client_ids": f"{client_b.id},{client_c.id}",
+            "squad_ids": "none",
+            "assignee_ids": "inactive",
+            "sort_by": "owner",
+            "sort_dir": "desc",
+        },
+    ).json()
+    assert spoofed_client["total"] == 1
+    assert spoofed_client["items"][0]["id"] == d1.id
+
+    bad_status = api_client.get(
+        "/api/deliveries",
+        headers=analyst_headers,
+        params={"status": "approved,unknown_stage"},
+    )
+    assert bad_status.status_code == 400
+
+    bad_clients = api_client.get(
+        "/api/deliveries",
+        headers=analyst_headers,
+        params={"client_ids": "1,abc"},
+    )
+    assert bad_clients.status_code == 400

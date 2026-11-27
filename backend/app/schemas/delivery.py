@@ -26,6 +26,17 @@ DeliverySortByLiteral = Literal[
     "status",
     "revisions",
     "id",
+    "title",
+    "type",
+    "owner",
+]
+DashboardClientSortByLiteral = Literal[
+    "default",
+    "client_name",
+    "open_deliveries",
+    "currently_overdue",
+    "awaiting_client_action",
+    "on_time_rate_pct",
 ]
 SortDirectionLiteral = Literal["asc", "desc"]
 

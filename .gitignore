@@ -26,3 +26,7 @@ postgres_data/
 .DS_Store
 *.swp
 CLAUDE.local.md
+.playwright-mcp/
+.impeccable/review/
+.impeccable/mocks/
+.impeccable/build/

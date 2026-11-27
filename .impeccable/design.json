@@ -1,0 +1,166 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-11-27T16:45:00Z",
+  "title": "Design System: Conversion Delivery Control",
+  "extensions": {
+    "colorMeta": {
+      "primary": {
+        "role": "primary",
+        "displayName": "Conversion Electric Blue",
+        "canonical": "#1649ff",
+        "tonalRamp": ["#071757", "#0c258a", "#123ce0", "#1649ff", "#4c74ff", "#88a0ff", "#cdd9ff", "#eef2ff"]
+      },
+      "shell-obsidian": {
+        "role": "secondary",
+        "displayName": "Brand Obsidian",
+        "canonical": "#0e0e10",
+        "tonalRamp": ["#060608", "#0e0e10", "#17181c", "#24262d", "#3a3f4b", "#687082", "#cfd5de", "#f6f8f9"]
+      },
+      "canvas-ice": {
+        "role": "neutral",
+        "displayName": "Ice Canvas",
+        "canonical": "#f6f8f9",
+        "tonalRamp": ["#23292e", "#404555", "#687082", "#8b93a4", "#cfd5de", "#e5e8ec", "#f6f8f9", "#ffffff"]
+      },
+      "signal-danger": {
+        "role": "tertiary",
+        "displayName": "SLA Danger Red",
+        "canonical": "#dc2626",
+        "tonalRamp": ["#450a0a", "#7f1d1d", "#991b1b", "#dc2626", "#ef4444", "#fca5a5", "#fecaca", "#fef2f2"]
+      }
+    },
+    "typographyMeta": {
+      "display": { "displayName": "Display", "purpose": "Page titles and primary KPI numerals." },
+      "headline": { "displayName": "Headline", "purpose": "Slide-over inspector titles and modal headers." },
+      "title": { "displayName": "Title", "purpose": "Panel headings and contextual action titles." },
+      "body": { "displayName": "Body", "purpose": "Table cells, timeline descriptions, and operational copy." },
+      "label": { "displayName": "Label", "purpose": "Buttons, filters, and column headers." },
+      "mono": { "displayName": "Monospace", "purpose": "Delivery codes (#ID) and keyboard shortcut hints." }
+    },
+    "shadows": [
+      {
+        "name": "drawer-overlay",
+        "value": "-16px 0 40px rgba(14, 14, 16, 0.12)",
+        "purpose": "Slide-over delivery inspector anchored to the right edge."
+      },
+      {
+        "name": "modal-dialog",
+        "value": "0 20px 50px rgba(14, 14, 16, 0.22)",
+        "purpose": "Command palette and modal dialogs."
+      },
+      {
+        "name": "floating-capsule",
+        "value": "0 8px 24px rgba(14, 14, 16, 0.18)",
+        "purpose": "Floating evaluation capsule in the bottom-right corner."
+      }
+    ],
+    "motion": [
+      {
+        "name": "ease-out-strong",
+        "value": "cubic-bezier(0.23, 1, 0.32, 1)",
+        "purpose": "Button tactile press (140ms) and modal entrance (180ms)."
+      },
+      {
+        "name": "ease-drawer",
+        "value": "cubic-bezier(0.32, 0.72, 0, 1)",
+        "purpose": "Slide-over inspector entrance (240ms)."
+      }
+    ],
+    "breakpoints": [
+      { "name": "sm", "value": "640px" },
+      { "name": "md", "value": "768px" },
+      { "name": "lg", "value": "1024px" },
+      { "name": "xl", "value": "1280px" }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Single primary call-to-action per screen or contextual decision card.",
+      "html": "<button class=\"ds-btn-primary\">+ Nova entrega</button>",
+      "css": ".ds-btn-primary { background: #1649ff; color: #ffffff; padding: 8px 14px; border-radius: 8px; border: none; font-family: Inter, sans-serif; font-size: 12px; font-weight: 600; cursor: pointer; transition: background-color 150ms ease, transform 140ms cubic-bezier(0.23, 1, 0.32, 1); } .ds-btn-primary:hover { background: #123ce0; } .ds-btn-primary:active { transform: scale(0.98); } .ds-btn-primary:focus-visible { outline: 2px solid #1649ff; outline-offset: 2px; }"
+    },
+    {
+      "name": "Secondary Button",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "Neutral outline control for secondary toolbar actions.",
+      "html": "<button class=\"ds-btn-secondary\">Colunas</button>",
+      "css": ".ds-btn-secondary { background: #ffffff; color: #404555; padding: 8px 12px; border-radius: 8px; border: 1px solid #e5e8ec; font-family: Inter, sans-serif; font-size: 12px; font-weight: 500; cursor: pointer; transition: background-color 150ms ease, border-color 150ms ease, transform 140ms cubic-bezier(0.23, 1, 0.32, 1); } .ds-btn-secondary:hover { background: #f9fafb; border-color: #cfd5de; color: #23292e; } .ds-btn-secondary:active { transform: scale(0.98); } .ds-btn-secondary:focus-visible { outline: 2px solid #1649ff; outline-offset: 2px; }"
+    },
+    {
+      "name": "Search Input",
+      "kind": "input",
+      "refersTo": "card-surface",
+      "description": "Compact toolbar filter input with subtle hairline border.",
+      "html": "<input class=\"ds-input\" placeholder=\"Buscar #ID, entrega ou cliente...\" />",
+      "css": ".ds-input { height: 34px; width: 240px; padding: 0 12px; border-radius: 8px; border: 1px solid #e5e8ec; background: #ffffff; color: #23292e; font-family: Inter, sans-serif; font-size: 12px; } .ds-input::placeholder { color: #8b93a4; } .ds-input:focus { border-color: #1649ff; outline: none; }"
+    },
+    {
+      "name": "Obsidian Nav Item",
+      "kind": "nav",
+      "refersTo": "nav-rail-active",
+      "description": "Active navigation button inside the Conversion obsidian sidebar.",
+      "html": "<div class=\"ds-rail\"><button class=\"ds-nav-active\"><span>Entregas</span></button></div>",
+      "css": ".ds-rail { background: #0e0e10; padding: 12px; border-radius: 10px; width: 210px; } .ds-nav-active { width: 100%; display: flex; align-items: center; justify-content: space-between; background: #1649ff; color: #ffffff; border: none; border-radius: 8px; padding: 8px 12px; font-family: Inter, sans-serif; font-size: 13px; font-weight: 500; cursor: pointer; }"
+    },
+    {
+      "name": "Stage Indicator",
+      "kind": "chip",
+      "refersTo": "card-surface",
+      "description": "Quiet dot-and-text stage indicator with 2-bar approval progress.",
+      "html": "<div class=\"ds-stage\"><div class=\"ds-stage-row\"><span class=\"ds-dot\"></span><span>Em produção</span></div><div class=\"ds-bars\"><span class=\"ds-bar-ok\"></span><span class=\"ds-bar-pending\"></span></div></div>",
+      "css": ".ds-stage { font-family: Inter, sans-serif; font-size: 12px; font-weight: 500; color: #23292e; } .ds-stage-row { display: inline-flex; align-items: center; gap: 8px; } .ds-dot { width: 8px; height: 8px; border-radius: 9999px; background: #1649ff; } .ds-bars { display: flex; gap: 4px; margin-top: 4px; } .ds-bar-ok { width: 16px; height: 4px; border-radius: 9999px; background: #10b981; } .ds-bar-pending { width: 16px; height: 4px; border-radius: 9999px; background: #e2e8f0; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Quiet Control Desk",
+    "overview": "Conversion Delivery Control adapts Conversion's public brand identity into a high-focus operational workspace for SEO squads and enterprise clients. An obsidian navigation rail grounds the brand while a bright, low-noise content canvas keeps long operational tables, Kanban columns, and approval timelines effortless to scan.\n\nRather than decorating every row with competing colored pills, the interface stays monochromatic at rest and reserves saturated color strictly for primary actions and genuine SLA or workflow exceptions. Progressive disclosure replaces stacked administrative forms with a single contextual next-step panel and a slide-over inspector that preserves list context.",
+    "keyCharacteristics": [
+      "High-contrast brand framing pairing an obsidian navigation shell with an ice-gray and pure-white work canvas.",
+      "Geometric executive headings in Plus Jakarta Sans paired with tabular Inter numerals for dense operational data.",
+      "Exception-only semantic signaling where overdue, blocked, and unassigned items stand out immediately against quiet neutral rows.",
+      "Slide-over inspection, keyboard command palette (⌘K), and a separated floating evaluation capsule that keeps demo scaffolding out of product chrome."
+    ],
+    "rules": [
+      {
+        "name": "The One Voice Rule",
+        "body": "Conversion Electric Blue appears on at most one primary CTA per viewport plus active selection states; secondary controls remain neutral white or dark charcoal.",
+        "section": "colors"
+      },
+      {
+        "name": "The Exception-Only Color Rule",
+        "body": "Table rows and Kanban cards use 6px status dots and neutral text at rest; full text color shifts to red or amber only when a deadline is breached, changes are requested, or an active owner is missing.",
+        "section": "colors"
+      },
+      {
+        "name": "The Tabular Alignment Rule",
+        "body": "Every date, SLA day delta, count badge, percentage, and delivery code renders with font-variant-numeric: tabular-nums.",
+        "section": "typography"
+      },
+      {
+        "name": "The Self-Standing Heading Rule",
+        "body": "Headings never carry decorative uppercase eyebrow kickers above them; hierarchy comes from scale, weight, and spacing.",
+        "section": "typography"
+      },
+      {
+        "name": "The Flat-At-Rest Rule",
+        "body": "Cards, KPI strips, buttons, and table containers carry zero box-shadow at rest; depth appears only on overlays, drawers, and popovers.",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "Do keep row status indicators quiet with a single dot + text label and surface red/amber text only on overdue, rejected, or unassigned items.",
+      "Do synchronize summary metrics and BI charts with active workspace filters so numbers never contradict the visible table.",
+      "Do render only the single relevant next workflow action open by default in the delivery inspector, keeping administrative property edits collapsed until needed.",
+      "Do restrict operational spreadsheet notes (notes) and import audit flags (quality_flags) strictly to the analyst role."
+    ],
+    "donts": [
+      "Don't stack multiple colored badges per table cell or place uppercase eyebrow kickers above section headings.",
+      "Don't animate keyboard-triggered surfaces such as the ⌘K command palette.",
+      "Don't mix evaluation helpers (profile switching or historical cutoff date controls) into the primary product header; keep them inside the floating evaluation capsule."
+    ]
+  }
+}

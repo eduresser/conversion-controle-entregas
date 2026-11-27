@@ -1032,3 +1032,141 @@ def test_action_driven_exceptions_fileless_submit_cancel_reopen_and_client_timel
     assert len(imported_events) == 1
     assert imported_events[0]["actor_label"] == "Equipe Conversion"
     assert imported_events[0]["comment"] is None
+
+
+def test_parameterized_drilldown_filters_month_quality_flag_and_client_isolation(
+    api_client: TestClient,
+    db_session: Session,
+) -> None:
+    actors = _seed_operational_actors(db_session)
+    client_a: Client = actors["client_a"]  # type: ignore[assignment]
+    squad_azul: Squad = actors["squad_azul"]  # type: ignore[assignment]
+    ana: Assignee = actors["ana"]  # type: ignore[assignment]
+
+    d_oct_ontime = Delivery(
+        legacy_id=951,
+        client_id=client_a.id,
+        squad_id=squad_azul.id,
+        assignee_id=ana.id,
+        delivery_type=DeliveryType.REPORT.value,
+        title="Relatório Outubro No Prazo",
+        requested_date=date(2026, 10, 3),
+        due_date=date(2026, 10, 10),
+        delivered_date=date(2026, 10, 9),
+        status=DeliveryStatus.APPROVED.value,
+        planning_approval_status=ApprovalStatus.NOT_APPLICABLE.value,
+        final_approval_status=ApprovalStatus.APPROVED.value,
+        revision_count=0,
+        quality_flags=["inferred_year"],
+    )
+    d_oct_late = Delivery(
+        legacy_id=952,
+        client_id=client_a.id,
+        squad_id=None,
+        assignee_id=None,
+        delivery_type=DeliveryType.CONTENT.value,
+        title="Pauta Outubro Entregue Com Atraso",
+        requested_date=date(2026, 10, 15),
+        due_date=date(2026, 10, 20),
+        delivered_date=date(2026, 10, 25),
+        status=DeliveryStatus.APPROVED.value,
+        planning_approval_status=ApprovalStatus.APPROVED.value,
+        final_approval_status=ApprovalStatus.APPROVED.value,
+        revision_count=3,
+        quality_flags=["duplicate_merged"],
+    )
+    d_dec_open = Delivery(
+        legacy_id=953,
+        client_id=client_a.id,
+        squad_id=None,
+        assignee_id=ana.id,
+        delivery_type=DeliveryType.ANALYSIS.value,
+        title="Análise Dezembro Sem Squad",
+        requested_date=date(2026, 12, 2),
+        due_date=date(2026, 12, 20),
+        status=DeliveryStatus.IN_PRODUCTION.value,
+        planning_approval_status=ApprovalStatus.APPROVED.value,
+        final_approval_status=ApprovalStatus.PENDING.value,
+        revision_count=1,
+        quality_flags=[],
+    )
+    db_session.add_all([d_oct_ontime, d_oct_late, d_dec_open])
+    db_session.commit()
+
+    analyst_headers = _login_headers(api_client, "analista@conversion.com.br")
+    client_headers = _login_headers(api_client, "cliente.vertice@conversion.com.br")
+
+    oct_all = api_client.get(
+        "/api/deliveries",
+        headers=analyst_headers,
+        params={"requested_month": "2026-10"},
+    ).json()
+    assert oct_all["total"] == 2
+    assert {item["id"] for item in oct_all["items"]} == {d_oct_ontime.id, d_oct_late.id}
+
+    oct_ontime = api_client.get(
+        "/api/deliveries",
+        headers=analyst_headers,
+        params={"requested_month": "2026-10", "delivered_on_time_only": "true"},
+    ).json()
+    assert oct_ontime["total"] == 1
+    assert oct_ontime["items"][0]["id"] == d_oct_ontime.id
+
+    dec_check = api_client.get(
+        "/api/deliveries",
+        headers=analyst_headers,
+        params={"requested_month": "2026-12"},
+    ).json()
+    assert dec_check["total"] == 1
+    assert dec_check["items"][0]["id"] == d_dec_open.id
+
+    unassigned_squad = api_client.get(
+        "/api/deliveries",
+        headers=analyst_headers,
+        params={"unassigned_squad_only": "true"},
+    ).json()
+    assert unassigned_squad["total"] == 2
+    assert {item["id"] for item in unassigned_squad["items"]} == {d_oct_late.id, d_dec_open.id}
+
+    by_flag = api_client.get(
+        "/api/deliveries",
+        headers=analyst_headers,
+        params={"quality_flag": "duplicate_merged"},
+    ).json()
+    assert by_flag["total"] == 1
+    assert by_flag["items"][0]["id"] == d_oct_late.id
+
+    summary_by_flag_and_month = api_client.get(
+        "/api/dashboard/summary",
+        headers=analyst_headers,
+        params={"requested_month": "2026-10", "quality_flag": "inferred_year"},
+    ).json()
+    assert summary_by_flag_and_month["total_deliveries"] == 1
+
+    client_flag_probe = api_client.get(
+        "/api/deliveries",
+        headers=client_headers,
+        params={"quality_flag": "duplicate_merged"},
+    ).json()
+    assert client_flag_probe["total"] == 0
+
+    client_summary_flag_probe = api_client.get(
+        "/api/dashboard/summary",
+        headers=client_headers,
+        params={"quality_flag": "duplicate_merged"},
+    ).json()
+    assert client_summary_flag_probe["total_deliveries"] == 0
+
+    invalid_month = api_client.get(
+        "/api/deliveries",
+        headers=analyst_headers,
+        params={"requested_month": "2026-13"},
+    )
+    assert invalid_month.status_code == 400
+
+    invalid_flag = api_client.get(
+        "/api/deliveries",
+        headers=analyst_headers,
+        params={"quality_flag": "invalid-flag!"},
+    )
+    assert invalid_flag.status_code == 400

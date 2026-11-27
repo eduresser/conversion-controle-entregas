@@ -3,9 +3,11 @@ from __future__ import annotations
 from datetime import date
 import logging
 import math
+import re
 from typing import Any
 
-from sqlalchemy import case, func, or_, select, text
+from sqlalchemy import cast, case, func, or_, select, text
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, selectinload
 
@@ -367,22 +369,65 @@ def get_metadata(db: Session, current_user: User) -> MetadataResponse:
     )
 
 
+_YEAR_MONTH_PATTERN = re.compile(r"^(\d{4})-(0[1-9]|1[0-2])$")
+_QUALITY_FLAG_PATTERN = re.compile(r"^[a-z0-9_]{2,64}$")
+
+
+def _parse_requested_month_bounds(requested_month: str | None) -> tuple[date, date] | None:
+    if requested_month is None or not requested_month.strip():
+        return None
+    cleaned = requested_month.strip()
+    match = _YEAR_MONTH_PATTERN.match(cleaned)
+    if not match:
+        raise ServiceError(
+            status_code=400,
+            user_message="Parâmetro 'requested_month' inválido. Formato esperado: AAAA-MM (ex.: 2026-10).",
+            context={"requested_month": requested_month},
+        )
+    year = int(match.group(1))
+    month = int(match.group(2))
+    start_date = date(year, month, 1)
+    next_month_start = date(year + 1, 1, 1) if month == 12 else date(year, month + 1, 1)
+    return start_date, next_month_start
+
+
+def _clean_quality_flag(quality_flag: str | None) -> str | None:
+    if quality_flag is None or not quality_flag.strip():
+        return None
+    cleaned = quality_flag.strip()
+    if not _QUALITY_FLAG_PATTERN.match(cleaned):
+        raise ServiceError(
+            status_code=400,
+            user_message="Parâmetro 'quality_flag' inválido. Informe um identificador alfanumérico válido.",
+            context={"quality_flag": quality_flag},
+        )
+    return cleaned
+
+
 def get_dashboard_summary(
     db: Session,
     current_user: User,
     reference_date: date | None = None,
     client_id: int | None = None,
     squad_id: int | None = None,
+    unassigned_squad_only: bool = False,
     assignee_id: int | None = None,
     delivery_type: str | None = None,
     status: str | None = None,
+    requested_month: str | None = None,
+    quality_flag: str | None = None,
     search: str | None = None,
 ) -> DashboardSummaryResponse:
     resolved_ref = reference_date or date.today()
     is_analyst = current_user.role == UserRole.ANALYST.value
     scoped_client_id = _resolve_scoped_client_id(current_user, client_id)
-    effective_squad_id = squad_id if is_analyst else None
+    month_bounds = _parse_requested_month_bounds(requested_month)
+    cleaned_quality_flag = _clean_quality_flag(quality_flag)
+
+    effective_squad_id = squad_id if (is_analyst and not unassigned_squad_only) else None
+    effective_unassigned_squad = bool(is_analyst and unassigned_squad_only)
     effective_assignee_id = assignee_id if is_analyst else None
+    effective_quality_flag = cleaned_quality_flag if is_analyst else None
     effective_type = delivery_type.strip() if delivery_type and delivery_type.strip() else None
     effective_status = status.strip() if status and status.strip() else None
     cleaned_search = search.strip() if search and search.strip() else None
@@ -397,19 +442,37 @@ def get_dashboard_summary(
         "ref_date": resolved_ref,
         "client_id": scoped_client_id,
         "squad_id": effective_squad_id,
+        "unassigned_squad_only": effective_unassigned_squad,
         "assignee_id": effective_assignee_id,
         "delivery_type": effective_type,
         "status": effective_status,
+        "month_start": month_bounds[0] if month_bounds else None,
+        "month_end": month_bounds[1] if month_bounds else None,
+        "quality_flag": effective_quality_flag,
+        "block_client_quality_flag": bool(cleaned_quality_flag and not is_analyst),
         "search_like": search_like,
         "numeric_search": numeric_search,
     }
 
     fact_filter_clause = """
-        (CAST(:client_id AS INTEGER) IS NULL OR f.client_key = CAST(:client_id AS INTEGER))
+        NOT :block_client_quality_flag
+        AND (CAST(:client_id AS INTEGER) IS NULL OR f.client_key = CAST(:client_id AS INTEGER))
+        AND (NOT :unassigned_squad_only OR f.squad_key IS NULL)
         AND (CAST(:squad_id AS INTEGER) IS NULL OR f.squad_key = CAST(:squad_id AS INTEGER))
         AND (CAST(:assignee_id AS INTEGER) IS NULL OR f.assignee_key = CAST(:assignee_id AS INTEGER))
         AND (CAST(:delivery_type AS VARCHAR) IS NULL OR f.delivery_type_key = CAST(:delivery_type AS VARCHAR))
         AND (CAST(:status AS VARCHAR) IS NULL OR f.status_key = CAST(:status AS VARCHAR))
+        AND (
+            CAST(:month_start AS DATE) IS NULL
+            OR (f.requested_date_key >= CAST(:month_start AS DATE) AND f.requested_date_key < CAST(:month_end AS DATE))
+        )
+        AND (
+            CAST(:quality_flag AS VARCHAR) IS NULL
+            OR (
+                jsonb_typeof(f.quality_flags) = 'array'
+                AND f.quality_flags @> jsonb_build_array(CAST(:quality_flag AS TEXT))
+            )
+        )
         AND (
             CAST(:search_like AS VARCHAR) IS NULL
             OR f.title ILIKE CAST(:search_like AS VARCHAR)
@@ -802,15 +865,19 @@ def list_deliveries(
     search: str | None = None,
     client_id: int | None = None,
     squad_id: int | None = None,
+    unassigned_squad_only: bool = False,
     assignee_id: int | None = None,
     delivery_type: str | None = None,
     status: str | None = None,
+    requested_month: str | None = None,
     overdue_only: bool = False,
     on_track_only: bool = False,
     delivered_late_only: bool = False,
+    delivered_on_time_only: bool = False,
     awaiting_client_only: bool = False,
     needs_reassignment_only: bool = False,
     has_quality_flags: bool = False,
+    quality_flag: str | None = None,
     open_only: bool = False,
     sort_by: str = "priority",
     sort_dir: str = "asc",
@@ -819,6 +886,8 @@ def list_deliveries(
     resolved_ref = reference_date or date.today()
     is_analyst = current_user.role == UserRole.ANALYST.value
     scoped_client_id = _resolve_scoped_client_id(current_user, client_id)
+    month_bounds = _parse_requested_month_bounds(requested_month)
+    cleaned_quality_flag = _clean_quality_flag(quality_flag)
 
     stmt = (
         select(Delivery)
@@ -833,7 +902,9 @@ def list_deliveries(
 
     if scoped_client_id is not None:
         stmt = stmt.where(Delivery.client_id == scoped_client_id)
-    if squad_id is not None and is_analyst:
+    if unassigned_squad_only and is_analyst:
+        stmt = stmt.where(Delivery.squad_id.is_(None))
+    elif squad_id is not None and is_analyst:
         stmt = stmt.where(Delivery.squad_id == squad_id)
     if assignee_id is not None and is_analyst:
         stmt = stmt.where(Delivery.assignee_id == assignee_id)
@@ -841,6 +912,11 @@ def list_deliveries(
         stmt = stmt.where(Delivery.delivery_type == delivery_type.strip())
     if status is not None and status.strip():
         stmt = stmt.where(Delivery.status == status.strip())
+    if month_bounds is not None:
+        stmt = stmt.where(
+            Delivery.requested_date >= month_bounds[0],
+            Delivery.requested_date < month_bounds[1],
+        )
     if open_only:
         stmt = stmt.where(Delivery.status.notin_(TERMINAL_STATUSES))
 
@@ -862,6 +938,15 @@ def list_deliveries(
             Delivery.due_date.is_not(None),
             Delivery.delivered_date > Delivery.due_date,
         )
+    if delivered_on_time_only:
+        stmt = stmt.where(
+            Delivery.status == DeliveryStatus.APPROVED.value,
+            or_(
+                Delivery.delivered_date.is_(None),
+                Delivery.due_date.is_(None),
+                Delivery.delivered_date <= Delivery.due_date,
+            ),
+        )
     if awaiting_client_only:
         stmt = stmt.where(Delivery.status.in_(AWAITING_CLIENT_STATUSES))
     if needs_reassignment_only:
@@ -879,6 +964,14 @@ def list_deliveries(
                     "jsonb_typeof(deliveries.quality_flags) = 'array' "
                     "AND jsonb_array_length(deliveries.quality_flags) > 0"
                 )
+            )
+        else:
+            stmt = stmt.where(Delivery.id == -1)
+    if cleaned_quality_flag is not None:
+        if is_analyst:
+            stmt = stmt.where(
+                func.jsonb_typeof(cast(Delivery.quality_flags, JSONB)) == "array",
+                cast(Delivery.quality_flags, JSONB).contains([cleaned_quality_flag]),
             )
         else:
             stmt = stmt.where(Delivery.id == -1)

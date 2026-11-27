@@ -1,6 +1,9 @@
 import type {
   ApiResult,
   ApprovalDecisionRequest,
+  BulkReassignRequest,
+  BulkReassignResponse,
+  DashboardSummaryQuery,
   DashboardSummaryResponse,
   DeliveryCreateRequest,
   DeliveryDetail,
@@ -163,9 +166,17 @@ export const api = {
 
   getDashboardSummary(
     token: string,
-    params: { reference_date?: string; client_id?: number | null } = {}
+    params: DashboardSummaryQuery = {}
   ): Promise<ApiResult<DashboardSummaryResponse>> {
-    const qs = buildQueryString(params);
+    const qs = buildQueryString({
+      reference_date: params.reference_date,
+      client_id: params.client_id,
+      squad_id: params.squad_id,
+      assignee_id: params.assignee_id,
+      delivery_type: params.delivery_type,
+      status: params.status,
+      search: params.search,
+    });
     return requestJson<DashboardSummaryResponse>(`/api/dashboard/summary${qs}`, {
       token,
     });
@@ -177,7 +188,7 @@ export const api = {
   ): Promise<ApiResult<PaginatedDeliveriesResponse>> {
     const qs = buildQueryString({
       page: query.page ?? 1,
-      page_size: query.page_size ?? 20,
+      page_size: query.page_size ?? 25,
       search: query.search,
       client_id: query.client_id,
       squad_id: query.squad_id,
@@ -188,6 +199,10 @@ export const api = {
       delivered_late_only: query.delivered_late_only,
       awaiting_client_only: query.awaiting_client_only,
       needs_reassignment_only: query.needs_reassignment_only,
+      has_quality_flags: query.has_quality_flags,
+      open_only: query.open_only,
+      sort_by: query.sort_by,
+      sort_dir: query.sort_dir,
       reference_date: query.reference_date,
     });
     return requestJson<PaginatedDeliveriesResponse>(`/api/deliveries${qs}`, {
@@ -248,6 +263,17 @@ export const api = {
         body: payload,
       }
     );
+  },
+
+  bulkReassignDeliveries(
+    token: string,
+    payload: BulkReassignRequest
+  ): Promise<ApiResult<BulkReassignResponse>> {
+    return requestJson<BulkReassignResponse>("/api/deliveries/bulk-reassign", {
+      method: "POST",
+      token,
+      body: payload,
+    });
   },
 
   submitDelivery(

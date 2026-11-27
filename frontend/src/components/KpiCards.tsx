@@ -1,16 +1,6 @@
 "use client";
 
 import React from "react";
-import {
-  AlertTriangle,
-  CheckCircle2,
-  Clock,
-  FileSpreadsheet,
-  History,
-  Inbox,
-  UserX,
-} from "lucide-react";
-import { formatDatePtBr, getSquadBadgeClasses } from "@/lib/labels";
 import type {
   DashboardSummaryResponse,
   QuickFilterKey,
@@ -18,30 +8,39 @@ import type {
 } from "@/lib/types";
 
 interface KpiCardsProps {
+  role: UserRole;
   summary: DashboardSummaryResponse | null;
   loading: boolean;
-  role: UserRole;
   activeQuickFilter: QuickFilterKey;
+  activeStatusFilter: string;
   onSelectQuickFilter: (filter: QuickFilterKey) => void;
-  onFilterStatusApproved?: () => void;
+  onSelectStatusFilter: (status: string) => void;
+}
+
+interface PulseItem {
+  id: string;
+  label: string;
+  value: number;
+  sublabel: string;
+  active: boolean;
+  tone: "neutral" | "danger" | "warning" | "brand" | "success";
+  onClick: () => void;
 }
 
 export function KpiCards({
+  role,
   summary,
   loading,
-  role,
   activeQuickFilter,
+  activeStatusFilter,
   onSelectQuickFilter,
-  onFilterStatusApproved,
+  onSelectStatusFilter,
 }: KpiCardsProps) {
   if (loading && !summary) {
     return (
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
-        {Array.from({ length: 5 }).map((_, idx) => (
-          <div
-            key={idx}
-            className="h-28 animate-pulse rounded-xl border border-slate-200 bg-white p-4"
-          />
+      <div className="grid grid-cols-2 gap-px overflow-hidden rounded-[10px] border border-[#E5E8EC] bg-[#E5E8EC] sm:grid-cols-5">
+        {[1, 2, 3, 4, 5].map((item) => (
+          <div key={item} className="h-18 animate-pulse bg-white p-3.5" />
         ))}
       </div>
     );
@@ -51,326 +50,175 @@ export function KpiCards({
     return null;
   }
 
-  const toggleFilter = (target: QuickFilterKey) => {
-    if (target === "all") {
-      onSelectQuickFilter("all");
-      return;
-    }
-    onSelectQuickFilter(activeQuickFilter === target ? "all" : target);
+  const items: PulseItem[] =
+    role === "analyst"
+      ? [
+          {
+            id: "all",
+            label: "Carteira filtrada",
+            value: summary.total_deliveries,
+            sublabel: `${summary.open_deliveries} em aberto`,
+            active: activeQuickFilter === "all" && !activeStatusFilter,
+            tone: "neutral",
+            onClick: () => onSelectQuickFilter("all"),
+          },
+          {
+            id: "overdue",
+            label: "Em atraso agora",
+            value: summary.currently_overdue,
+            sublabel: "Vencidas e não concluídas",
+            active: activeQuickFilter === "overdue",
+            tone: summary.currently_overdue > 0 ? "danger" : "neutral",
+            onClick: () =>
+              onSelectQuickFilter(
+                activeQuickFilter === "overdue" ? "all" : "overdue"
+              ),
+          },
+          {
+            id: "awaiting_client",
+            label: "Aguardando cliente",
+            value: summary.awaiting_client_action,
+            sublabel: "Planejamento ou entrega",
+            active: activeQuickFilter === "awaiting_client",
+            tone: summary.awaiting_client_action > 0 ? "brand" : "neutral",
+            onClick: () =>
+              onSelectQuickFilter(
+                activeQuickFilter === "awaiting_client" ? "all" : "awaiting_client"
+              ),
+          },
+          {
+            id: "needs_reassignment",
+            label: "Sem responsável ativo",
+            value: summary.needs_reassignment,
+            sublabel: "Pendentes de redistribuição",
+            active: activeQuickFilter === "needs_reassignment",
+            tone: summary.needs_reassignment > 0 ? "danger" : "neutral",
+            onClick: () =>
+              onSelectQuickFilter(
+                activeQuickFilter === "needs_reassignment"
+                  ? "all"
+                  : "needs_reassignment"
+              ),
+          },
+          {
+            id: "delivered_late",
+            label: "Concluídas fora do prazo",
+            value: summary.delivered_late_historical,
+            sublabel: `${summary.approved_total} aprovadas no total`,
+            active: activeQuickFilter === "delivered_late",
+            tone: summary.delivered_late_historical > 0 ? "warning" : "neutral",
+            onClick: () =>
+              onSelectQuickFilter(
+                activeQuickFilter === "delivered_late" ? "all" : "delivered_late"
+              ),
+          },
+        ]
+      : [
+          {
+            id: "client-all",
+            label: "Total de entregas",
+            value: summary.total_deliveries,
+            sublabel: `${summary.open_deliveries} em andamento`,
+            active: activeQuickFilter === "all" && !activeStatusFilter,
+            tone: "neutral",
+            onClick: () => onSelectQuickFilter("all"),
+          },
+          {
+            id: "client-awaiting",
+            label: "Para sua aprovação",
+            value: summary.awaiting_client_action,
+            sublabel: "Aguardando retorno",
+            active: activeQuickFilter === "awaiting_client",
+            tone: summary.awaiting_client_action > 0 ? "brand" : "neutral",
+            onClick: () =>
+              onSelectQuickFilter(
+                activeQuickFilter === "awaiting_client" ? "all" : "awaiting_client"
+              ),
+          },
+          {
+            id: "client-production",
+            label: "Em produção",
+            value: summary.on_track_open,
+            sublabel: "Dentro do prazo combinado",
+            active: activeStatusFilter === "in_production",
+            tone: "neutral",
+            onClick: () =>
+              onSelectStatusFilter(
+                activeStatusFilter === "in_production" ? "" : "in_production"
+              ),
+          },
+          {
+            id: "client-overdue",
+            label: "Em atraso",
+            value: summary.currently_overdue,
+            sublabel: "Acima da data prevista",
+            active: activeQuickFilter === "overdue",
+            tone: summary.currently_overdue > 0 ? "danger" : "neutral",
+            onClick: () =>
+              onSelectQuickFilter(
+                activeQuickFilter === "overdue" ? "all" : "overdue"
+              ),
+          },
+          {
+            id: "client-approved",
+            label: "Concluídas",
+            value: summary.approved_total,
+            sublabel:
+              summary.on_time_rate_pct !== null
+                ? `${summary.on_time_rate_pct}% entregues no prazo`
+                : "Aprovadas pelo cliente",
+            active: activeStatusFilter === "approved",
+            tone: "success",
+            onClick: () =>
+              onSelectStatusFilter(
+                activeStatusFilter === "approved" ? "" : "approved"
+              ),
+          },
+        ];
+
+  const getValueColor = (tone: PulseItem["tone"]) => {
+    if (tone === "danger") return "text-[#DC2626]";
+    if (tone === "warning") return "text-[#D97706]";
+    if (tone === "brand") return "text-[#1649FF]";
+    if (tone === "success") return "text-[#059669]";
+    return "text-[#23292E]";
   };
 
-  if (role === "client") {
-    return (
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
-        <button
-          type="button"
-          onClick={() => toggleFilter("all")}
-          className={`group rounded-xl border p-4 text-left transition ${
-            activeQuickFilter === "all"
-              ? "border-indigo-600 bg-white ring-2 ring-indigo-600/15"
-              : "border-slate-200 bg-white hover:border-slate-300"
-          }`}
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-slate-500">
-              Total de Entregas
-            </span>
-            <FileSpreadsheet className="h-4 w-4 text-slate-400" />
-          </div>
-          <p className="mt-2 text-2xl font-bold tracking-tight text-slate-900 tabular-nums">
-            {summary.total_deliveries}
-          </p>
-          <p className="mt-1 text-xs text-slate-500 tabular-nums">
-            {summary.open_deliveries} em andamento
-          </p>
-        </button>
-
-        <div className="rounded-xl border border-slate-200 bg-white p-4 text-left">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-sky-700">
-              Em Produção / No Prazo
-            </span>
-            <Clock className="h-4 w-4 text-sky-600" />
-          </div>
-          <p className="mt-2 text-2xl font-bold tracking-tight text-slate-900 tabular-nums">
-            {summary.on_track_open}
-          </p>
-          <p className="mt-1 text-xs text-slate-500">
-            Dentro do cronograma acordado
-          </p>
-        </div>
-
-        <button
-          type="button"
-          onClick={() => toggleFilter("awaiting_client")}
-          className={`group rounded-xl border p-4 text-left transition ${
-            activeQuickFilter === "awaiting_client"
-              ? "border-violet-600 bg-violet-50/40 ring-2 ring-violet-600/20"
-              : "border-violet-200 bg-white hover:border-violet-300"
-          }`}
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-violet-700">
-              Aguardando Sua Aprovação
-            </span>
-            <Inbox className="h-4 w-4 text-violet-600" />
-          </div>
-          <p className="mt-2 text-2xl font-bold tracking-tight text-violet-700 tabular-nums">
-            {summary.awaiting_client_action}
-          </p>
-          <p className="mt-1 text-xs text-slate-600">
-            Planejamento ou entrega final
-          </p>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => toggleFilter("overdue")}
-          className={`group rounded-xl border p-4 text-left transition ${
-            activeQuickFilter === "overdue"
-              ? "border-rose-600 bg-rose-50/40 ring-2 ring-rose-600/20"
-              : "border-slate-200 bg-white hover:border-rose-300"
-          }`}
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-rose-700">
-              Em Atraso
-            </span>
-            <AlertTriangle className="h-4 w-4 text-rose-600" />
-          </div>
-          <p className="mt-2 text-2xl font-bold tracking-tight text-rose-700 tabular-nums">
-            {summary.currently_overdue}
-          </p>
-          <p className="mt-1 text-xs text-slate-500 tabular-nums">
-            Ref.: {formatDatePtBr(summary.reference_date)}
-          </p>
-        </button>
-
-        <button
-          type="button"
-          onClick={onFilterStatusApproved}
-          className="rounded-xl border border-slate-200 bg-white p-4 text-left transition hover:border-emerald-300"
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-emerald-700">
-              Concluídas
-            </span>
-            <CheckCircle2 className="h-4 w-4 text-emerald-600" />
-          </div>
-          <p className="mt-2 text-2xl font-bold tracking-tight text-emerald-700 tabular-nums">
-            {summary.approved_total}
-          </p>
-          <p className="mt-1 text-xs text-slate-500">
-            Entregas homologadas
-          </p>
-        </button>
-      </div>
-    );
-  }
-
   return (
-    <div className="space-y-3">
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
+    <div className="grid grid-cols-2 gap-px overflow-hidden rounded-[10px] border border-[#E5E8EC] bg-[#E5E8EC] sm:grid-cols-5">
+      {items.map((item) => (
         <button
+          key={item.id}
           type="button"
-          onClick={() => toggleFilter("all")}
-          className={`group rounded-xl border p-4 text-left transition ${
-            activeQuickFilter === "all"
-              ? "border-indigo-600 bg-white ring-2 ring-indigo-600/15"
-              : "border-slate-200 bg-white hover:border-slate-300"
+          onClick={item.onClick}
+          className={`pressable flex flex-col justify-between px-4 py-3 text-left last:col-span-2 sm:last:col-span-1 ${
+            item.active
+              ? "bg-[#EEF2FF]/75"
+              : "bg-white hover:bg-[#F9FAFB]"
           }`}
         >
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-slate-600">
-              Carteira Total
+          <div className="flex items-center justify-between gap-2">
+            <span className="truncate text-[12px] font-medium text-[#687082]">
+              {item.label}
             </span>
-            <FileSpreadsheet className="h-4 w-4 text-slate-400" />
+            {item.active && (
+              <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#1649FF]" />
+            )}
           </div>
-          <p className="mt-2 text-2xl font-bold tracking-tight text-slate-900 tabular-nums">
-            {summary.total_deliveries}
-          </p>
-          <p className="mt-1 text-xs text-slate-500 tabular-nums">
-            <strong className="font-semibold text-slate-700">
-              {summary.open_deliveries}
-            </strong>{" "}
-            em aberto · {summary.approved_total} aprovadas
-          </p>
+          <div className="mt-1.5 flex items-baseline justify-between gap-2">
+            <span
+              className={`font-display text-2xl font-semibold tracking-tight tabular-nums ${getValueColor(
+                item.tone
+              )}`}
+            >
+              {item.value}
+            </span>
+            <span className="truncate text-[11px] text-[#8B93A4]">
+              {item.sublabel}
+            </span>
+          </div>
         </button>
-
-        <button
-          type="button"
-          onClick={() => toggleFilter("overdue")}
-          className={`group rounded-xl border p-4 text-left transition ${
-            activeQuickFilter === "overdue"
-              ? "border-rose-600 bg-rose-50/50 ring-2 ring-rose-600/20"
-              : "border-rose-200/90 bg-white hover:border-rose-300"
-          }`}
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-rose-700">
-              Em Atraso Agora
-            </span>
-            <AlertTriangle className="h-4 w-4 text-rose-600" />
-          </div>
-          <p className="mt-2 text-2xl font-bold tracking-tight text-rose-700 tabular-nums">
-            {summary.currently_overdue}
-          </p>
-          <p className="mt-1 text-xs text-slate-600 tabular-nums">
-            Abertas vencidas em {formatDatePtBr(summary.reference_date)}
-          </p>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => toggleFilter("delivered_late")}
-          className={`group rounded-xl border p-4 text-left transition ${
-            activeQuickFilter === "delivered_late"
-              ? "border-amber-600 bg-amber-50/50 ring-2 ring-amber-600/20"
-              : "border-amber-200/90 bg-white hover:border-amber-300"
-          }`}
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-amber-800">
-              Atraso Histórico
-            </span>
-            <History className="h-4 w-4 text-amber-600" />
-          </div>
-          <p className="mt-2 text-2xl font-bold tracking-tight text-amber-700 tabular-nums">
-            {summary.delivered_late_historical}
-          </p>
-          <p className="mt-1 text-xs text-slate-600">
-            Concluídas fora do prazo previsto
-          </p>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => toggleFilter("awaiting_client")}
-          className={`group rounded-xl border p-4 text-left transition ${
-            activeQuickFilter === "awaiting_client"
-              ? "border-violet-600 bg-violet-50/50 ring-2 ring-violet-600/20"
-              : "border-slate-200 bg-white hover:border-violet-300"
-          }`}
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-violet-700">
-              Aguardando Cliente
-            </span>
-            <Inbox className="h-4 w-4 text-violet-600" />
-          </div>
-          <p className="mt-2 text-2xl font-bold tracking-tight text-violet-700 tabular-nums">
-            {summary.awaiting_client_action}
-          </p>
-          <p className="mt-1 text-xs text-slate-600">
-            Em planejamento ou entrega final
-          </p>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => toggleFilter("needs_reassignment")}
-          className={`group rounded-xl border p-4 text-left transition ${
-            activeQuickFilter === "needs_reassignment"
-              ? "border-rose-700 bg-rose-50/60 ring-2 ring-rose-600/25"
-              : "border-slate-200 bg-white hover:border-rose-300"
-          }`}
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-slate-700">
-              Sem Responsável Ativo
-            </span>
-            <UserX className="h-4 w-4 text-rose-600" />
-          </div>
-          <p className="mt-2 text-2xl font-bold tracking-tight text-slate-900 tabular-nums">
-            {summary.needs_reassignment}
-          </p>
-          <p className="mt-1 text-xs text-rose-700">
-            Órfãs p/ redistribuir (Bruno inativo)
-          </p>
-        </button>
-      </div>
-
-      <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-        <div className="rounded-xl border border-slate-200 bg-white px-4 py-3">
-          <div className="mb-2 flex items-center justify-between">
-            <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-              Desempenho por Squad
-            </h3>
-            <span className="text-[11px] text-slate-400">
-              Abertas / Atraso atual / Atraso histórico
-            </span>
-          </div>
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-            {summary.by_squad
-              .filter((sq) => sq.total_deliveries > 0)
-              .map((sq) => (
-                <div
-                  key={sq.squad_name}
-                  className="rounded-lg border border-slate-100 bg-slate-50/70 px-3 py-2"
-                >
-                  <div className="flex items-center justify-between gap-1">
-                    <span
-                      className={`inline-flex items-center rounded px-1.5 py-0.5 text-[11px] font-semibold ring-1 ring-inset ${getSquadBadgeClasses(
-                        sq.squad_name
-                      )}`}
-                    >
-                      {sq.squad_name}
-                    </span>
-                    <span className="text-xs font-bold text-slate-800 tabular-nums">
-                      {sq.total_deliveries}
-                    </span>
-                  </div>
-                  <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-600 tabular-nums">
-                    <span>{sq.open_deliveries} abertas</span>
-                    <span className="text-rose-700 font-medium">
-                      {sq.currently_overdue} venc.
-                    </span>
-                    <span className="text-amber-700">
-                      {sq.delivered_late_historical} hist.
-                    </span>
-                  </div>
-                </div>
-              ))}
-          </div>
-        </div>
-
-        <div className="rounded-xl border border-slate-200 bg-white px-4 py-3">
-          <div className="mb-2 flex items-center justify-between">
-            <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-              Volume por Tipo de Entrega
-            </h3>
-            <span className="text-[11px] text-slate-400">
-              Total / Em atraso agora / Concluídas c/ atraso
-            </span>
-          </div>
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-            {summary.by_delivery_type.map((dt) => (
-              <div
-                key={dt.delivery_type}
-                className="rounded-lg border border-slate-100 bg-slate-50/70 px-3 py-2"
-              >
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold text-slate-800">
-                    {dt.label_pt}
-                  </span>
-                  <span className="text-xs font-bold text-slate-900 tabular-nums">
-                    {dt.total_deliveries}
-                  </span>
-                </div>
-                <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-600 tabular-nums">
-                  <span>{dt.open_deliveries} abertas</span>
-                  <span className="text-rose-700 font-medium">
-                    {dt.currently_overdue} venc.
-                  </span>
-                  <span className="text-amber-700">
-                    {dt.delivered_late_historical} hist.
-                  </span>
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      </div>
+      ))}
     </div>
   );
 }

@@ -19,12 +19,38 @@ export type ApprovalStatus =
 
 export type ApprovalDecision = "approve" | "approve_with_caveats" | "request_changes";
 
+export type WorkspaceView = "deliveries" | "inbox" | "insights";
+
+export type DeliveriesLayoutMode = "table" | "board";
+
 export type QuickFilterKey =
   | "all"
   | "overdue"
   | "delivered_late"
   | "awaiting_client"
-  | "needs_reassignment";
+  | "needs_reassignment"
+  | "has_quality_flags";
+
+export type DeliverySortBy =
+  | "priority"
+  | "due_date"
+  | "requested_date"
+  | "delivered_date"
+  | "client"
+  | "status"
+  | "revisions"
+  | "id";
+
+export type SortDirection = "asc" | "desc";
+
+export type TableColumnKey =
+  | "client"
+  | "type"
+  | "owner"
+  | "requested_date"
+  | "due_date"
+  | "status"
+  | "revisions";
 
 export type ReferenceMode = "cutoff" | "today" | "custom";
 
@@ -127,6 +153,33 @@ export interface StatusBreakdownItem {
   count: number;
 }
 
+export interface MonthlyTrendItem {
+  year_month: string;
+  requested_count: number;
+  approved_count: number;
+  on_time_approved_count: number;
+  late_approved_count: number;
+}
+
+export interface ClientSummaryItem {
+  client_id: number;
+  client_name: string;
+  total_deliveries: number;
+  open_deliveries: number;
+  currently_overdue: number;
+  awaiting_client_action: number;
+  on_time_rate_pct: number | null;
+}
+
+export interface ImportBatchSummary {
+  id: number;
+  source_file: string;
+  raw_row_count: number;
+  deduplicated_row_count: number;
+  imported_at: string;
+  anomalies_summary: Record<string, number>;
+}
+
 export interface DashboardSummaryResponse {
   reference_date: string;
   scoped_client_id: number | null;
@@ -139,9 +192,26 @@ export interface DashboardSummaryResponse {
   delivered_late_historical: number;
   approved_total: number;
   cancelled_total: number;
+  avg_lead_time_days: number | null;
+  on_time_rate_pct: number | null;
+  avg_revisions: number | null;
+  quality_anomalies_count: number;
   by_squad: SquadBreakdownItem[];
   by_delivery_type: DeliveryTypeBreakdownItem[];
   by_status: StatusBreakdownItem[];
+  monthly_trend: MonthlyTrendItem[];
+  top_clients: ClientSummaryItem[];
+  import_batch: ImportBatchSummary | null;
+}
+
+export interface DashboardSummaryQuery {
+  reference_date?: string;
+  client_id?: number | null;
+  squad_id?: number | null;
+  assignee_id?: number | null;
+  delivery_type?: string;
+  status?: string;
+  search?: string;
 }
 
 export interface DeliveryEventItem {
@@ -215,6 +285,10 @@ export interface DeliveryListQuery {
   delivered_late_only?: boolean;
   awaiting_client_only?: boolean;
   needs_reassignment_only?: boolean;
+  has_quality_flags?: boolean;
+  open_only?: boolean;
+  sort_by?: DeliverySortBy;
+  sort_dir?: SortDirection;
   reference_date?: string;
 }
 
@@ -246,6 +320,19 @@ export interface DeliveryReassignRequest {
   assignee_id: number;
   squad_id?: number | null;
   comment?: string | null;
+}
+
+export interface BulkReassignRequest {
+  delivery_ids: number[];
+  assignee_id: number;
+  squad_id?: number | null;
+  comment?: string | null;
+}
+
+export interface BulkReassignResponse {
+  updated_count: number;
+  delivery_ids: number[];
+  assignee_name: string;
 }
 
 export interface DeliverySubmitRequest {

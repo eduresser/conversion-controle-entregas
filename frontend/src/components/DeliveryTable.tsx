@@ -1,413 +1,643 @@
 "use client";
 
-import React from "react";
-import Link from "next/link";
+import React, { useMemo, useState } from "react";
 import {
-  AlertCircle,
-  ArrowRight,
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
   ChevronLeft,
   ChevronRight,
+  ExternalLink,
   FileWarning,
-  UserX,
+  UserPlus,
+  X,
 } from "lucide-react";
+import { api } from "@/lib/api";
 import {
-  APPROVAL_BADGE_CLASSES,
   APPROVAL_LABELS,
   DELIVERY_TYPE_LABELS,
+  STATUS_DOT_CLASSES,
+  STATUS_LABELS,
+  describeSlaSignal,
   formatDatePtBr,
   getDeliveryCode,
-  getSquadBadgeClasses,
-  QUALITY_FLAG_METADATA,
-  STATUS_BADGE_CLASSES,
-  STATUS_LABELS,
+  getInitials,
 } from "@/lib/labels";
 import type {
-  ClientOption,
+  AssigneeOption,
   DeliveryItem,
+  DeliverySortBy,
   PaginatedDeliveriesResponse,
+  SortDirection,
+  TableColumnKey,
   UserRole,
 } from "@/lib/types";
 
 interface DeliveryTableProps {
+  role: UserRole;
+  token: string;
   data: PaginatedDeliveriesResponse | null;
   loading: boolean;
-  role: UserRole;
-  clientsById: Record<number, ClientOption>;
-  onPageChange: (nextPage: number) => void;
-}
-
-function renderSlaBadge(item: DeliveryItem) {
-  if (item.status === "cancelled") {
-    return (
-      <span className="inline-flex items-center rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-500">
-        Cancelada
-      </span>
-    );
-  }
-  if (item.is_currently_overdue) {
-    return (
-      <span className="inline-flex items-center gap-1 rounded-md bg-rose-50 px-2 py-0.5 text-[11px] font-semibold text-rose-700 ring-1 ring-inset ring-rose-600/25 tabular-nums">
-        <AlertCircle className="h-3 w-3" />
-        Em atraso há {item.days_overdue}d
-      </span>
-    );
-  }
-  if (item.is_delivered_late) {
-    return (
-      <span className="inline-flex items-center rounded-md bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800 ring-1 ring-inset ring-amber-600/25 tabular-nums">
-        Entregue +{item.historical_delay_days}d após prazo
-      </span>
-    );
-  }
-  if (item.status === "approved") {
-    return (
-      <span className="inline-flex items-center rounded-md bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700 ring-1 ring-inset ring-emerald-600/20">
-        Concluída no prazo
-      </span>
-    );
-  }
-  if (!item.due_date) {
-    return (
-      <span className="inline-flex items-center rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600">
-        Sem prazo na origem
-      </span>
-    );
-  }
-  return (
-    <span className="inline-flex items-center rounded-md bg-sky-50 px-2 py-0.5 text-[11px] font-medium text-sky-700 ring-1 ring-inset ring-sky-600/20">
-      No prazo
-    </span>
-  );
+  assignees: AssigneeOption[];
+  selectedDeliveryId: number | null;
+  visibleColumns: TableColumnKey[];
+  sortBy: DeliverySortBy;
+  sortDir: SortDirection;
+  pageSize: number;
+  onChangeSort: (field: DeliverySortBy) => void;
+  onChangePage: (page: number) => void;
+  onChangePageSize: (size: number) => void;
+  onSelectDelivery: (deliveryId: number) => void;
+  onBulkUpdated: () => void;
 }
 
 export function DeliveryTable({
+  role,
+  token,
   data,
   loading,
-  role,
-  clientsById,
-  onPageChange,
+  assignees,
+  selectedDeliveryId,
+  visibleColumns,
+  sortBy,
+  sortDir,
+  pageSize,
+  onChangeSort,
+  onChangePage,
+  onChangePageSize,
+  onSelectDelivery,
+  onBulkUpdated,
 }: DeliveryTableProps) {
+  const isAnalyst = role === "analyst";
+  const activeAssignees = useMemo(
+    () => assignees.filter((item) => item.is_active),
+    [assignees]
+  );
+
+  const [checkedIds, setCheckedIds] = useState<number[]>([]);
+  const [bulkAssigneeId, setBulkAssigneeId] = useState<string>("");
+  const [bulkComment, setBulkComment] = useState("");
+  const [bulkSaving, setBulkSaving] = useState(false);
+  const [bulkFeedback, setBulkFeedback] = useState<string | null>(null);
+
+  const items = data?.items || [];
+  const pageItemIds = useMemo(() => items.map((d) => d.id), [items]);
+  const validCheckedIds = useMemo(
+    () => checkedIds.filter((id) => pageItemIds.includes(id)),
+    [checkedIds, pageItemIds]
+  );
+  const orphanIdsOnPage = useMemo(
+    () => items.filter((d) => d.needs_reassignment).map((d) => d.id),
+    [items]
+  );
+
+  const allOnPageChecked =
+    items.length > 0 && validCheckedIds.length === items.length;
+
+  const toggleAllOnPage = () => {
+    if (allOnPageChecked) {
+      setCheckedIds([]);
+    } else {
+      setCheckedIds(pageItemIds);
+    }
+  };
+
+  const toggleOne = (id: number) => {
+    setCheckedIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+  };
+
+  const handleBulkReassign = async (event: React.FormEvent) => {
+    event.preventDefault();
+    const parsedAssignee = Number(bulkAssigneeId);
+    if (!parsedAssignee || validCheckedIds.length === 0) {
+      return;
+    }
+    setBulkSaving(true);
+    setBulkFeedback(null);
+    const res = await api.bulkReassignDeliveries(token, {
+      delivery_ids: validCheckedIds,
+      assignee_id: parsedAssignee,
+      comment: bulkComment.trim() || null,
+    });
+    setBulkSaving(false);
+    if (!res.ok) {
+      setBulkFeedback(res.error);
+      return;
+    }
+    setCheckedIds([]);
+    setBulkComment("");
+    onBulkUpdated();
+  };
+
+  const showCol = (col: TableColumnKey) => visibleColumns.includes(col);
+
+  const renderSortIcon = (field: DeliverySortBy) => {
+    if (sortBy !== field) {
+      return <ArrowUpDown className="h-3 w-3 text-[#8B93A4] opacity-60" />;
+    }
+    return sortDir === "asc" ? (
+      <ArrowUp className="h-3 w-3 text-[#1649FF]" />
+    ) : (
+      <ArrowDown className="h-3 w-3 text-[#1649FF]" />
+    );
+  };
+
   if (loading && !data) {
     return (
-      <div className="rounded-xl border border-slate-200 bg-white p-6">
-        <div className="space-y-3">
-          {Array.from({ length: 6 }).map((_, idx) => (
-            <div
-              key={idx}
-              className="h-12 animate-pulse rounded-lg bg-slate-100"
-            />
+      <div className="overflow-hidden rounded-[10px] border border-[#E5E8EC] bg-white">
+        <div className="space-y-px bg-[#F6F8F9]">
+          {[1, 2, 3, 4, 5, 6, 7].map((row) => (
+            <div key={row} className="h-13 animate-pulse bg-white" />
           ))}
         </div>
       </div>
     );
   }
 
-  const items = data?.items ?? [];
-  const total = data?.total ?? 0;
-  const page = data?.page ?? 1;
-  const totalPages = data?.total_pages ?? 0;
-
-  if (items.length === 0) {
+  if (!data || data.items.length === 0) {
     return (
-      <div className="rounded-xl border border-slate-200 bg-white px-6 py-14 text-center">
-        <p className="text-sm font-semibold text-slate-900">
-          Nenhuma entrega encontrada para os filtros selecionados
+      <div className="rounded-[10px] border border-[#E5E8EC] bg-white px-6 py-14 text-center">
+        <p className="font-display text-sm font-semibold text-[#23292E]">
+          Nenhuma entrega encontrada para este recorte
         </p>
-        <p className="mt-1 text-xs text-slate-500">
-          Ajuste a busca ou limpe os filtros rápidos para visualizar outras demandas da carteira.
+        <p className="mt-1 text-xs text-[#687082]">
+          Ajuste a busca ou limpe os filtros ativos para visualizar outras entregas.
         </p>
       </div>
     );
   }
 
   return (
-    <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xs">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50/70 px-4 py-2.5">
-        <p className="text-xs text-slate-600 tabular-nums">
-          Exibindo{" "}
-          <strong className="font-semibold text-slate-900">{items.length}</strong>{" "}
-          de <strong className="font-semibold text-slate-900">{total}</strong>{" "}
-          entregas
-          {loading ? " · atualizando..." : ""}
-        </p>
-        <p className="text-[11px] text-slate-500 tabular-nums">
-          SLA calculado em referência a{" "}
-          <strong className="font-semibold text-slate-700">
-            {formatDatePtBr(data?.reference_date)}
-          </strong>
-        </p>
-      </div>
+    <div className="space-y-3">
+      {isAnalyst && validCheckedIds.length > 0 && (
+        <form
+          onSubmit={handleBulkReassign}
+          className="flex flex-wrap items-center justify-between gap-2.5 rounded-[10px] border border-[#24262D] bg-[#0E0E10] px-3.5 py-2.5 text-xs text-white"
+        >
+          <div className="flex items-center gap-2">
+            <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-[#1649FF] px-1.5 text-[11px] font-semibold tabular-nums">
+              {validCheckedIds.length}
+            </span>
+            <span className="font-medium">
+              {validCheckedIds.length === 1
+                ? "entrega selecionada"
+                : "entregas selecionadas"}
+            </span>
+            <button
+              type="button"
+              onClick={() => setCheckedIds([])}
+              className="rounded p-1 text-zinc-400 hover:bg-white/10 hover:text-white"
+              title="Limpar seleção"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
 
-      <div className="overflow-x-auto">
-        <table className="min-w-full divide-y divide-slate-200 text-left text-xs">
-          <thead className="bg-slate-50/90 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-            <tr>
-              <th className="px-3.5 py-2.5">ID</th>
-              <th className="px-3.5 py-2.5">Entrega</th>
-              {role === "analyst" && <th className="px-3.5 py-2.5">Cliente</th>}
-              <th className="px-3.5 py-2.5">Tipo</th>
-              <th className="px-3.5 py-2.5">
-                {role === "analyst" ? "Squad & Responsável" : "Squad"}
-              </th>
-              <th className="px-3.5 py-2.5">Prazos</th>
-              <th className="px-3.5 py-2.5">SLA</th>
-              <th className="px-3.5 py-2.5">Status & Aprovações</th>
-              <th className="px-3.5 py-2.5 text-center">Rev.</th>
-              <th className="px-3.5 py-2.5 text-right">Detalhe</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100 bg-white">
-            {items.map((item) => {
-              const clientInfo = clientsById[item.client_id];
-              const awaitingClient =
-                item.status === "pending_planning" ||
-                item.status === "pending_approval";
-              const flagTooltip = item.quality_flags
-                .map(
-                  (fl) => QUALITY_FLAG_METADATA[fl]?.label || fl
-                )
-                .join(" · ");
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              required
+              aria-label="Selecionar novo responsável para lote"
+              value={bulkAssigneeId}
+              onChange={(e) => setBulkAssigneeId(e.target.value)}
+              className="h-8 rounded-[6px] border border-[#24262D] bg-[#17181C] px-2.5 text-xs text-zinc-100 focus:border-[#1649FF] focus:outline-none"
+            >
+              <option value="">Redistribuir para...</option>
+              {activeAssignees.map((a) => (
+                <option key={a.id} value={String(a.id)}>
+                  {a.name} {a.squad_name ? `· ${a.squad_name}` : ""}
+                </option>
+              ))}
+            </select>
+            <input
+              type="text"
+              value={bulkComment}
+              onChange={(e) => setBulkComment(e.target.value)}
+              placeholder="Nota opcional..."
+              className="h-8 w-44 rounded-[6px] border border-[#24262D] bg-[#17181C] px-2.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-[#1649FF] focus:outline-none"
+            />
+            <button
+              type="submit"
+              disabled={bulkSaving || !bulkAssigneeId}
+              className="pressable inline-flex h-8 items-center gap-1.5 rounded-[6px] bg-[#1649FF] px-3 text-xs font-semibold text-white hover:bg-[#123CE0] disabled:opacity-50"
+            >
+              <UserPlus className="h-3.5 w-3.5" />
+              {bulkSaving ? "Salvando..." : "Aplicar em lote"}
+            </button>
+          </div>
+          {bulkFeedback && (
+            <p className="w-full text-[11px] text-rose-400">{bulkFeedback}</p>
+          )}
+        </form>
+      )}
 
-              return (
-                <tr
-                  key={item.id}
-                  className="transition hover:bg-slate-50/90"
-                >
-                  <td className="whitespace-nowrap px-3.5 py-3 font-mono text-xs font-semibold text-slate-600 tabular-nums">
-                    {getDeliveryCode(item.legacy_id, item.id)}
-                  </td>
+      <div className="overflow-hidden rounded-[10px] border border-[#E5E8EC] bg-white">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E5E8EC] px-4 py-2.5 text-xs text-[#687082]">
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="tabular-nums">
+              Mostrando{" "}
+              <strong className="font-semibold text-[#23292E]">
+                {items.length}
+              </strong>{" "}
+              de{" "}
+              <strong className="font-semibold text-[#23292E]">
+                {data.total}
+              </strong>{" "}
+              entregas
+            </span>
+            {sortBy !== "priority" && (
+              <button
+                type="button"
+                onClick={() => onChangeSort("priority")}
+                className="text-[11px] font-medium text-[#1649FF] hover:underline"
+              >
+                Voltar à ordenação por prioridade
+              </button>
+            )}
+          </div>
 
-                  <td className="max-w-[290px] px-3.5 py-3">
-                    <Link
-                      href={`/deliveries/${item.id}`}
-                      className="block font-semibold text-slate-900 hover:text-indigo-600"
+          {isAnalyst && orphanIdsOnPage.length > 0 && validCheckedIds.length === 0 && (
+            <button
+              type="button"
+              onClick={() => setCheckedIds(orphanIdsOnPage)}
+              className="text-[11px] font-medium text-[#DC2626] hover:underline"
+            >
+              Selecionar {orphanIdsOnPage.length} sem responsável nesta página
+            </button>
+          )}
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="min-w-full border-collapse text-left">
+            <thead>
+              <tr className="border-b border-[#E5E8EC] bg-[#F9FAFB] text-[11px] font-medium text-[#687082]">
+                {isAnalyst && (
+                  <th scope="col" className="w-9 py-2.5 pl-4 pr-1">
+                    <input
+                      type="checkbox"
+                      checked={allOnPageChecked}
+                      onChange={toggleAllOnPage}
+                      aria-label="Selecionar todas as entregas da página"
+                      className="h-3.5 w-3.5 rounded border-slate-300 accent-[#1649FF]"
+                    />
+                  </th>
+                )}
+                <th scope="col" className="w-20 px-3 py-2.5">
+                  <button
+                    type="button"
+                    onClick={() => onChangeSort("id")}
+                    className="inline-flex items-center gap-1 font-medium hover:text-[#23292E]"
+                  >
+                    <span>ID</span>
+                    {renderSortIcon("id")}
+                  </button>
+                </th>
+                <th scope="col" className="min-w-[260px] px-3 py-2.5">
+                  Entrega
+                </th>
+                {isAnalyst && showCol("client") && (
+                  <th scope="col" className="px-3 py-2.5">
+                    <button
+                      type="button"
+                      onClick={() => onChangeSort("client")}
+                      className="inline-flex items-center gap-1 font-medium hover:text-[#23292E]"
                     >
-                      <span className="line-clamp-2">{item.title}</span>
-                    </Link>
-                    <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                      {item.raw_subtype && (
-                        <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
-                          {item.raw_subtype}
-                        </span>
-                      )}
-                      {role === "analyst" && item.quality_flags.length > 0 && (
-                        <span
-                          title={`Saneamento da planilha: ${flagTooltip}`}
-                          className="inline-flex items-center gap-1 rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 ring-1 ring-inset ring-amber-600/20"
-                        >
-                          <FileWarning className="h-2.5 w-2.5" />
-                          {item.quality_flags.length}{" "}
-                          {item.quality_flags.length === 1 ? "alerta" : "alertas"}
-                        </span>
-                      )}
-                    </div>
-                  </td>
+                      <span>Cliente</span>
+                      {renderSortIcon("client")}
+                    </button>
+                  </th>
+                )}
+                {showCol("type") && (
+                  <th scope="col" className="px-3 py-2.5">
+                    Tipo
+                  </th>
+                )}
+                {isAnalyst && showCol("owner") && (
+                  <th scope="col" className="px-3 py-2.5">
+                    Responsável
+                  </th>
+                )}
+                {showCol("requested_date") && (
+                  <th scope="col" className="px-3 py-2.5">
+                    <button
+                      type="button"
+                      onClick={() => onChangeSort("requested_date")}
+                      className="inline-flex items-center gap-1 font-medium hover:text-[#23292E]"
+                    >
+                      <span>Solicitação</span>
+                      {renderSortIcon("requested_date")}
+                    </button>
+                  </th>
+                )}
+                {showCol("due_date") && (
+                  <th scope="col" className="px-3 py-2.5">
+                    <button
+                      type="button"
+                      onClick={() => onChangeSort("due_date")}
+                      className="inline-flex items-center gap-1 font-medium hover:text-[#23292E]"
+                    >
+                      <span>Prazo</span>
+                      {renderSortIcon("due_date")}
+                    </button>
+                  </th>
+                )}
+                {showCol("status") && (
+                  <th scope="col" className="px-3 py-2.5">
+                    <button
+                      type="button"
+                      onClick={() => onChangeSort("status")}
+                      className="inline-flex items-center gap-1 font-medium hover:text-[#23292E]"
+                    >
+                      <span>Etapa</span>
+                      {renderSortIcon("status")}
+                    </button>
+                  </th>
+                )}
+                {showCol("revisions") && (
+                  <th scope="col" className="px-3 py-2.5 text-right">
+                    <button
+                      type="button"
+                      onClick={() => onChangeSort("revisions")}
+                      className="inline-flex items-center justify-end gap-1 font-medium hover:text-[#23292E]"
+                    >
+                      <span>Rev.</span>
+                      {renderSortIcon("revisions")}
+                    </button>
+                  </th>
+                )}
+                <th scope="col" className="w-24 py-2.5 pr-4 pl-2 text-right">
+                  Ação
+                </th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#E5E8EC] text-[13px]">
+              {items.map((item) => {
+                const isSelected = selectedDeliveryId === item.id;
+                const isChecked = validCheckedIds.includes(item.id);
+                const sla = describeSlaSignal(item);
+                const clientNeedsAction =
+                  role === "client" &&
+                  (item.status === "pending_planning" ||
+                    item.status === "pending_approval");
 
-                  {role === "analyst" && (
-                    <td className="whitespace-nowrap px-3.5 py-3">
-                      <div className="font-medium text-slate-800">
-                        {item.client_name}
+                const hasPlanningStage =
+                  item.planning_approval_status !== "not_applicable";
+                const planningOk =
+                  item.planning_approval_status === "approved" ||
+                  item.planning_approval_status === "approved_with_caveats";
+                const finalOk =
+                  item.final_approval_status === "approved" ||
+                  item.final_approval_status === "approved_with_caveats";
+
+                return (
+                  <tr
+                    key={item.id}
+                    onClick={() => onSelectDelivery(item.id)}
+                    className={`cursor-pointer transition-colors ${
+                      isSelected
+                        ? "bg-[#EEF2FF]/70"
+                        : "hover:bg-[#F9FAFB]"
+                    }`}
+                  >
+                    {isAnalyst && (
+                      <td
+                        className="py-3 pl-4 pr-1 align-middle"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={isChecked}
+                          onChange={() => toggleOne(item.id)}
+                          aria-label={`Selecionar entrega ${item.title}`}
+                          className="h-3.5 w-3.5 rounded border-slate-300 accent-[#1649FF]"
+                        />
+                      </td>
+                    )}
+
+                    <td className="px-3 py-3 align-middle whitespace-nowrap">
+                      <span className="font-mono text-xs text-[#687082] tabular-nums">
+                        {getDeliveryCode(item.legacy_id, item.id)}
+                      </span>
+                    </td>
+
+                    <td className="max-w-[340px] px-3 py-3 align-middle">
+                      <div className="flex items-center gap-1.5">
+                        <span className="truncate font-medium text-[#23292E]">
+                          {item.title}
+                        </span>
+                        {item.delivery_url && (
+                          <a
+                            href={item.delivery_url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            onClick={(e) => e.stopPropagation()}
+                            title="Abrir entregável externo"
+                            className="shrink-0 text-[#8B93A4] hover:text-[#1649FF]"
+                          >
+                            <ExternalLink className="h-3.5 w-3.5" />
+                          </a>
+                        )}
+                        {isAnalyst && item.quality_flags.length > 0 && (
+                          <span
+                            title={`${item.quality_flags.length} anotação(ões) de saneamento da origem`}
+                            className="shrink-0 text-amber-500"
+                          >
+                            <FileWarning className="h-3.5 w-3.5" />
+                          </span>
+                        )}
                       </div>
-                      {clientInfo &&
-                        (clientInfo.contract_due_day !== null ||
-                          clientInfo.requires_legal_review ||
-                          clientInfo.requires_po_review) && (
-                          <div className="mt-1 flex flex-wrap gap-1">
-                            {clientInfo.contract_due_day !== null && (
-                              <span className="rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700">
-                                SLA dia {clientInfo.contract_due_day}
-                              </span>
-                            )}
-                            {clientInfo.requires_legal_review && (
-                              <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
-                                Jurídico
-                              </span>
-                            )}
-                            {clientInfo.requires_po_review && (
-                              <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
-                                PO
+                      {item.raw_subtype && (
+                        <p className="mt-0.5 truncate text-[11px] text-[#8B93A4]">
+                          {item.raw_subtype}
+                        </p>
+                      )}
+                    </td>
+
+                    {isAnalyst && showCol("client") && (
+                      <td className="px-3 py-3 align-middle whitespace-nowrap text-xs text-[#404555]">
+                        {item.client_name}
+                      </td>
+                    )}
+
+                    {showCol("type") && (
+                      <td className="px-3 py-3 align-middle whitespace-nowrap text-xs text-[#687082]">
+                        {DELIVERY_TYPE_LABELS[item.delivery_type] ||
+                          item.delivery_type}
+                      </td>
+                    )}
+
+                    {isAnalyst && showCol("owner") && (
+                      <td className="px-3 py-3 align-middle whitespace-nowrap">
+                        {item.needs_reassignment ? (
+                          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#DC2626]">
+                            <span className="h-1.5 w-1.5 rounded-full bg-[#DC2626]" />
+                            {item.assignee_name
+                              ? `${item.assignee_name} (Inativo)`
+                              : "Sem responsável"}
+                          </span>
+                        ) : item.assignee_name ? (
+                          <div className="flex items-center gap-2">
+                            <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#F6F8F9] text-[10px] font-semibold text-[#404555] ring-1 ring-[#E5E8EC]">
+                              {getInitials(item.assignee_name)}
+                            </span>
+                            <span className="text-xs text-[#404555]">
+                              {item.assignee_name}
+                            </span>
+                            {item.squad_name && (
+                              <span className="text-[11px] text-[#8B93A4]">
+                                · {item.squad_name.replace("Squad ", "")}
                               </span>
                             )}
                           </div>
+                        ) : (
+                          <span className="text-xs text-[#8B93A4]">—</span>
                         )}
-                    </td>
-                  )}
+                      </td>
+                    )}
 
-                  <td className="whitespace-nowrap px-3.5 py-3">
-                    <span className="font-medium text-slate-700">
-                      {DELIVERY_TYPE_LABELS[item.delivery_type] ||
-                        item.delivery_type}
-                    </span>
-                  </td>
+                    {showCol("requested_date") && (
+                      <td className="px-3 py-3 align-middle whitespace-nowrap text-xs text-[#687082] tabular-nums">
+                        {formatDatePtBr(item.requested_date)}
+                      </td>
+                    )}
 
-                  <td className="whitespace-nowrap px-3.5 py-3">
-                    <div className="flex flex-col items-start gap-1">
-                      <span
-                        className={`inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-semibold ring-1 ring-inset ${getSquadBadgeClasses(
-                          item.squad_name
-                        )}`}
-                      >
-                        {item.squad_name || "Sem squad"}
-                      </span>
+                    {showCol("due_date") && (
+                      <td className="px-3 py-3 align-middle whitespace-nowrap">
+                        <div className="text-xs font-medium text-[#23292E] tabular-nums">
+                          {formatDatePtBr(item.due_date)}
+                        </div>
+                        <div
+                          className={`mt-0.5 text-[11px] tabular-nums ${
+                            sla.tone === "danger"
+                              ? "font-medium text-[#DC2626]"
+                              : sla.tone === "warning"
+                                ? "text-[#D97706]"
+                                : sla.tone === "success"
+                                  ? "text-[#059669]"
+                                  : "text-[#8B93A4]"
+                          }`}
+                        >
+                          {sla.label}
+                        </div>
+                      </td>
+                    )}
 
-                      {role === "analyst" && (
-                        <>
-                          {item.needs_reassignment ? (
-                            <span className="inline-flex items-center gap-1 rounded bg-rose-50 px-1.5 py-0.5 text-[11px] font-semibold text-rose-700 ring-1 ring-inset ring-rose-600/25">
-                              <UserX className="h-3 w-3" />
-                              {item.assignee_name
-                                ? `${item.assignee_name} · Inativo`
-                                : "Sem responsável"}
-                            </span>
-                          ) : item.assignee_is_active === false ? (
-                            <span className="text-[11px] text-slate-500">
-                              {item.assignee_name} (inativo · concluída)
-                            </span>
-                          ) : (
-                            <span className="text-[11px] font-medium text-slate-700">
-                              {item.assignee_name || "Não atribuído"}
-                            </span>
+                    {showCol("status") && (
+                      <td className="px-3 py-3 align-middle whitespace-nowrap">
+                        <div className="inline-flex items-center gap-2 text-xs font-medium text-[#23292E]">
+                          <span
+                            className={`h-2 w-2 shrink-0 rounded-full ${
+                              STATUS_DOT_CLASSES[item.status] || "bg-slate-400"
+                            }`}
+                          />
+                          <span>{STATUS_LABELS[item.status] || item.status}</span>
+                        </div>
+                        <div
+                          className="mt-1 flex items-center gap-1"
+                          title={
+                            hasPlanningStage
+                              ? `Planejamento: ${APPROVAL_LABELS[item.planning_approval_status]} · Final: ${APPROVAL_LABELS[item.final_approval_status]}`
+                              : `Entrega final: ${APPROVAL_LABELS[item.final_approval_status]}`
+                          }
+                        >
+                          {hasPlanningStage && (
+                            <span
+                              className={`h-1 w-4 rounded-full ${
+                                planningOk
+                                  ? "bg-emerald-500"
+                                  : item.planning_approval_status === "rejected"
+                                    ? "bg-amber-500"
+                                    : "bg-slate-200"
+                              }`}
+                            />
                           )}
-                        </>
+                          <span
+                            className={`h-1 w-4 rounded-full ${
+                              finalOk
+                                ? "bg-emerald-500"
+                                : item.final_approval_status === "rejected"
+                                  ? "bg-amber-500"
+                                  : "bg-slate-200"
+                            }`}
+                          />
+                        </div>
+                      </td>
+                    )}
+
+                    {showCol("revisions") && (
+                      <td className="px-3 py-3 text-right align-middle whitespace-nowrap text-xs text-[#687082] tabular-nums">
+                        {item.revision_count !== null ? item.revision_count : "—"}
+                      </td>
+                    )}
+
+                    <td className="py-3 pr-4 pl-2 text-right align-middle whitespace-nowrap">
+                      {clientNeedsAction ? (
+                        <span className="inline-flex items-center rounded-[6px] bg-[#1649FF] px-2.5 py-1 text-xs font-semibold text-white">
+                          Avaliar
+                        </span>
+                      ) : (
+                        <span className="text-xs font-medium text-[#687082] hover:text-[#23292E]">
+                          Abrir
+                        </span>
                       )}
-                    </div>
-                  </td>
-
-                  <td className="whitespace-nowrap px-3.5 py-3 text-[11px] text-slate-600 tabular-nums">
-                    <div>
-                      <span className="text-slate-400">Solic.: </span>
-                      {formatDatePtBr(item.requested_date)}
-                    </div>
-                    <div>
-                      <span className="text-slate-400">Prazo: </span>
-                      <strong className="font-semibold text-slate-800">
-                        {formatDatePtBr(item.due_date)}
-                      </strong>
-                    </div>
-                    {item.delivered_date && (
-                      <div>
-                        <span className="text-slate-400">Entr.: </span>
-                        {formatDatePtBr(item.delivered_date)}
-                      </div>
-                    )}
-                  </td>
-
-                  <td className="whitespace-nowrap px-3.5 py-3">
-                    {renderSlaBadge(item)}
-                  </td>
-
-                  <td className="whitespace-nowrap px-3.5 py-3">
-                    <div className="flex flex-col items-start gap-1">
-                      <span
-                        className={`inline-flex items-center rounded-md px-2 py-0.5 text-[11px] font-semibold ${
-                          STATUS_BADGE_CLASSES[item.status] ||
-                          "bg-slate-100 text-slate-700"
-                        }`}
-                      >
-                        {STATUS_LABELS[item.status] || item.status}
-                      </span>
-                      <div className="flex items-center gap-1 text-[10px]">
-                        <span
-                          className={`rounded px-1.5 py-0.5 font-medium ${
-                            APPROVAL_BADGE_CLASSES[
-                              item.planning_approval_status
-                            ] || "bg-slate-100 text-slate-600"
-                          }`}
-                          title="Status da aprovação de planejamento"
-                        >
-                          Plan:{" "}
-                          {APPROVAL_LABELS[item.planning_approval_status] ||
-                            item.planning_approval_status}
-                        </span>
-                        <span
-                          className={`rounded px-1.5 py-0.5 font-medium ${
-                            APPROVAL_BADGE_CLASSES[item.final_approval_status] ||
-                            "bg-slate-100 text-slate-600"
-                          }`}
-                          title="Status da aprovação final"
-                        >
-                          Final:{" "}
-                          {APPROVAL_LABELS[item.final_approval_status] ||
-                            item.final_approval_status}
-                        </span>
-                      </div>
-                    </div>
-                  </td>
-
-                  <td className="whitespace-nowrap px-3.5 py-3 text-center font-medium text-slate-700 tabular-nums">
-                    {item.revision_count !== null ? (
-                      <span
-                        className={
-                          item.revision_count > 0
-                            ? "rounded bg-amber-50 px-1.5 py-0.5 font-semibold text-amber-800"
-                            : "text-slate-500"
-                        }
-                      >
-                        {item.revision_count}
-                      </span>
-                    ) : (
-                      <span
-                        title="Valor inconsistente na planilha original saneado para nulo"
-                        className="text-slate-400"
-                      >
-                        —
-                      </span>
-                    )}
-                  </td>
-
-                  <td className="whitespace-nowrap px-3.5 py-3 text-right">
-                    <Link
-                      href={`/deliveries/${item.id}`}
-                      className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition ${
-                        role === "client" && awaitingClient
-                          ? "bg-violet-600 text-white shadow-2xs hover:bg-violet-700"
-                          : "border border-slate-200 bg-white text-slate-700 hover:border-indigo-300 hover:text-indigo-700"
-                      }`}
-                    >
-                      {role === "client" && awaitingClient
-                        ? "Avaliar"
-                        : "Detalhes"}
-                      <ArrowRight className="h-3.5 w-3.5" />
-                    </Link>
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      </div>
-
-      {totalPages > 1 && (
-        <div className="flex items-center justify-between border-t border-slate-200 bg-slate-50/60 px-4 py-2.5">
-          <p className="text-xs text-slate-600 tabular-nums">
-            Página <strong className="font-semibold text-slate-900">{page}</strong>{" "}
-            de{" "}
-            <strong className="font-semibold text-slate-900">
-              {totalPages}
-            </strong>
-          </p>
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              disabled={page <= 1}
-              onClick={() => onPageChange(page - 1)}
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-45"
-            >
-              <ChevronLeft className="h-3.5 w-3.5" />
-              Anterior
-            </button>
-            <button
-              type="button"
-              disabled={page >= totalPages}
-              onClick={() => onPageChange(page + 1)}
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-45"
-            >
-              Próxima
-              <ChevronRight className="h-3.5 w-3.5" />
-            </button>
-          </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
         </div>
-      )}
+
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#E5E8EC] px-4 py-2.5 text-xs text-[#687082]">
+          <div className="flex items-center gap-2">
+            <span>Linhas:</span>
+            <select
+              aria-label="Itens por página"
+              value={String(pageSize)}
+              onChange={(e) => onChangePageSize(Number(e.target.value))}
+              className="h-7 rounded-[6px] border border-[#E5E8EC] bg-white px-2 text-xs text-[#23292E]"
+            >
+              <option value="25">25</option>
+              <option value="50">50</option>
+              <option value="100">100</option>
+            </select>
+          </div>
+
+          {data.total_pages > 1 && (
+            <div className="flex items-center gap-2">
+              <span className="tabular-nums">
+                Página{" "}
+                <strong className="font-semibold text-[#23292E]">
+                  {data.page}
+                </strong>{" "}
+                de{" "}
+                <strong className="font-semibold text-[#23292E]">
+                  {data.total_pages}
+                </strong>
+              </span>
+              <button
+                type="button"
+                disabled={data.page <= 1}
+                onClick={() => onChangePage(data.page - 1)}
+                className="pressable inline-flex h-7 w-7 items-center justify-center rounded-[6px] border border-[#E5E8EC] bg-white text-[#23292E] hover:bg-[#F9FAFB] disabled:opacity-40"
+                aria-label="Página anterior"
+              >
+                <ChevronLeft className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                disabled={data.page >= data.total_pages}
+                onClick={() => onChangePage(data.page + 1)}
+                className="pressable inline-flex h-7 w-7 items-center justify-center rounded-[6px] border border-[#E5E8EC] bg-white text-[#23292E] hover:bg-[#F9FAFB] disabled:opacity-40"
+                aria-label="Próxima página"
+              >
+                <ChevronRight className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
     </div>
   );
 }

@@ -2,17 +2,18 @@
 
 import React, { useEffect, useState } from "react";
 import {
-  AlertTriangle,
+  AlertCircle,
   Check,
+  ChevronDown,
+  ChevronUp,
   ExternalLink,
-  MessageSquareWarning,
-  RefreshCw,
+  Link2,
   Send,
-  Settings2,
-  UserCheck,
+  SlidersHorizontal,
+  UserPlus,
 } from "lucide-react";
 import { api } from "@/lib/api";
-import { getTodayIsoDate, STATUS_LABELS } from "@/lib/labels";
+import { STATUS_LABELS, getTodayIsoDate } from "@/lib/labels";
 import type {
   ApprovalDecision,
   DeliveryDetail,
@@ -22,86 +23,87 @@ import type {
 } from "@/lib/types";
 
 interface ApprovalPanelProps {
-  delivery: DeliveryDetail;
   role: UserRole;
   token: string;
   referenceDate: string;
+  delivery: DeliveryDetail;
   metadata: MetadataResponse | null;
   onUpdated: (updated: DeliveryDetail) => void;
 }
 
-function isValidHttpUrl(raw: string): boolean {
-  try {
-    const parsed = new URL(raw.trim());
-    return parsed.protocol === "http:" || parsed.protocol === "https:";
-  } catch {
-    return false;
-  }
-}
-
 export function ApprovalPanel({
-  delivery,
   role,
   token,
   referenceDate,
+  delivery,
   metadata,
   onUpdated,
 }: ApprovalPanelProps) {
-  const [decisionMode, setDecisionMode] = useState<ApprovalDecision | null>(
-    null
-  );
+  const isAnalyst = role === "analyst";
+
+  const [busy, setBusy] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [successMsg, setSuccessMsg] = useState<string | null>(null);
+
+  const [selectedDecision, setSelectedDecision] =
+    useState<ApprovalDecision>("approve");
   const [decisionComment, setDecisionComment] = useState("");
-  const [decisionLoading, setDecisionLoading] = useState(false);
 
-  const [reassignAssigneeId, setReassignAssigneeId] = useState<string>("");
-  const [reassignComment, setReassignComment] = useState<string>("");
-  const [reassignLoading, setReassignLoading] = useState<boolean>(false);
-
-  const [submitUrl, setSubmitUrl] = useState<string>(
-    delivery.delivery_url || ""
-  );
-  const [submitDate, setSubmitDate] = useState<string>(
+  const [submitUrl, setSubmitUrl] = useState(delivery.delivery_url || "");
+  const [submitDate, setSubmitDate] = useState(
     delivery.delivered_date || getTodayIsoDate()
   );
-  const [submitComment, setSubmitComment] = useState<string>("");
-  const [submitLoading, setSubmitLoading] = useState<boolean>(false);
+  const [submitComment, setSubmitComment] = useState("");
 
-  const [resubmitDueDate, setResubmitDueDate] = useState<string>(
+  const [resubmitDueDate, setResubmitDueDate] = useState(
     delivery.due_date || ""
   );
-  const [resubmitComment, setResubmitComment] = useState<string>("");
-  const [resubmitLoading, setResubmitLoading] = useState<boolean>(false);
+  const [resubmitComment, setResubmitComment] = useState("");
 
-  const [editDueDate, setEditDueDate] = useState<string>(
-    delivery.due_date || ""
+  const [quickAssigneeId, setQuickAssigneeId] = useState("");
+
+  const [editOpen, setEditOpen] = useState(false);
+  const [editTitle, setEditTitle] = useState(delivery.title);
+  const [editDueDate, setEditDueDate] = useState(delivery.due_date || "");
+  const [editAssigneeId, setEditAssigneeId] = useState(
+    delivery.assignee_id && delivery.assignee_is_active
+      ? String(delivery.assignee_id)
+      : ""
   );
+  const [editSquadId, setEditSquadId] = useState(
+    delivery.squad_id ? String(delivery.squad_id) : ""
+  );
+  const [editUrl, setEditUrl] = useState(delivery.delivery_url || "");
   const [editStatus, setEditStatus] = useState<DeliveryStatus>(delivery.status);
-  const [editNotes, setEditNotes] = useState<string>(delivery.notes || "");
-  const [editComment, setEditComment] = useState<string>("");
-  const [editLoading, setEditLoading] = useState<boolean>(false);
-
-  const [feedbackError, setFeedbackError] = useState<string | null>(null);
-  const [feedbackSuccess, setFeedbackSuccess] = useState<string | null>(null);
+  const [editNotes, setEditNotes] = useState(delivery.notes || "");
+  const [editComment, setEditComment] = useState("");
 
   useEffect(() => {
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setSelectedDecision("approve");
+    setDecisionComment("");
     setSubmitUrl(delivery.delivery_url || "");
     setSubmitDate(delivery.delivered_date || getTodayIsoDate());
+    setSubmitComment("");
     setResubmitDueDate(delivery.due_date || "");
+    setResubmitComment("");
+    setQuickAssigneeId("");
+    setEditTitle(delivery.title);
     setEditDueDate(delivery.due_date || "");
+    setEditAssigneeId(
+      delivery.assignee_id && delivery.assignee_is_active
+        ? String(delivery.assignee_id)
+        : ""
+    );
+    setEditSquadId(delivery.squad_id ? String(delivery.squad_id) : "");
+    setEditUrl(delivery.delivery_url || "");
     setEditStatus(delivery.status);
     setEditNotes(delivery.notes || "");
-    setDecisionMode(null);
-    setDecisionComment("");
-  }, [
-    delivery.id,
-    delivery.status,
-    delivery.delivery_url,
-    delivery.delivered_date,
-    delivery.due_date,
-    delivery.notes,
-  ]);
+    setEditComment("");
+  }, [delivery]);
 
-  const activeAssignees = (metadata?.assignees ?? []).filter(
+  const activeAssignees = (metadata?.assignees || []).filter(
     (item) => item.is_active
   );
 
@@ -111,147 +113,108 @@ export function ApprovalPanel({
 
   const canDecideFinal = delivery.status === "pending_approval";
 
-  const planningAlreadyApprovedOrNa =
-    delivery.planning_approval_status === "approved" ||
-    delivery.planning_approval_status === "approved_with_caveats" ||
-    delivery.planning_approval_status === "not_applicable";
-
-  const canAnalystResubmitPlanning =
-    role === "analyst" &&
+  const canResubmitPlanning =
+    isAnalyst &&
     delivery.status === "changes_requested" &&
     delivery.planning_approval_status === "rejected";
 
-  const canAnalystSubmitFinal =
-    role === "analyst" &&
-    delivery.status !== "approved" &&
-    delivery.status !== "cancelled" &&
-    planningAlreadyApprovedOrNa &&
+  const canSubmitForApproval =
+    isAnalyst &&
     (delivery.status === "in_production" ||
-      delivery.status === "changes_requested");
+      (delivery.status === "changes_requested" &&
+        (delivery.planning_approval_status === "approved" ||
+          delivery.planning_approval_status === "approved_with_caveats" ||
+          delivery.planning_approval_status === "not_applicable")));
 
-  const clearFeedback = () => {
-    setFeedbackError(null);
-    setFeedbackSuccess(null);
-  };
-
-  const handlePlanningOrFinalDecision = async (
+  const handleDecisionSubmit = async (
     stage: "planning" | "final",
-    chosenDecision: ApprovalDecision
+    event: React.FormEvent
   ) => {
-    clearFeedback();
-    const cleanedComment = decisionComment.trim();
-    if (
-      (chosenDecision === "approve_with_caveats" ||
-        chosenDecision === "request_changes") &&
-      !cleanedComment
-    ) {
-      setFeedbackError(
-        chosenDecision === "request_changes"
-          ? "Descreva o ajuste necessário para orientar a equipe e registrar na linha do tempo."
-          : "Informe as ressalvas da aprovação para registro no histórico."
+    event.preventDefault();
+    const trimmed = decisionComment.trim();
+    if (selectedDecision !== "approve" && !trimmed) {
+      setErrorMsg(
+        "Informe um comentário explicando as ressalvas ou ajustes solicitados."
       );
       return;
     }
 
-    setDecisionLoading(true);
-    const call =
-      stage === "planning" ? api.decidePlanning : api.decideFinal;
-    const result = await call(
-      token,
-      delivery.id,
-      {
-        decision: chosenDecision,
-        comment: cleanedComment || null,
-      },
-      referenceDate
-    );
-    setDecisionLoading(false);
+    setBusy(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
 
-    if (!result.ok) {
-      setFeedbackError(result.error);
+    const payload = {
+      decision: selectedDecision,
+      comment: trimmed || null,
+    };
+
+    const res =
+      stage === "planning"
+        ? await api.decidePlanning(token, delivery.id, payload, referenceDate)
+        : await api.decideFinal(token, delivery.id, payload, referenceDate);
+
+    setBusy(false);
+    if (!res.ok) {
+      setErrorMsg(res.error);
       return;
     }
 
-    setDecisionMode(null);
     setDecisionComment("");
-    setFeedbackSuccess(
-      chosenDecision === "request_changes"
-        ? "Solicitação de ajuste registrada e contador de revisões atualizado."
-        : "Aprovação registrada com sucesso na linha do tempo."
-    );
-    onUpdated(result.data);
+    setSuccessMsg("Decisão registrada.");
+    onUpdated(res.data);
   };
 
-  const handleReassign = async (event: React.FormEvent) => {
+  const handleQuickReassign = async (event: React.FormEvent) => {
     event.preventDefault();
-    clearFeedback();
-    const parsedId = Number(reassignAssigneeId);
-    if (!reassignAssigneeId || Number.isNaN(parsedId) || parsedId <= 0) {
-      setFeedbackError("Selecione um analista ativo para assumir a entrega.");
+    const parsed = Number(quickAssigneeId);
+    if (!parsed) {
       return;
     }
-
-    setReassignLoading(true);
-    const result = await api.reassignDelivery(
+    setBusy(true);
+    setErrorMsg(null);
+    const res = await api.reassignDelivery(
       token,
       delivery.id,
-      {
-        assignee_id: parsedId,
-        comment: reassignComment.trim() || null,
-      },
+      { assignee_id: parsed },
       referenceDate
     );
-    setReassignLoading(false);
-
-    if (!result.ok) {
-      setFeedbackError(result.error);
+    setBusy(false);
+    if (!res.ok) {
+      setErrorMsg(res.error);
       return;
     }
-
-    setReassignComment("");
-    setFeedbackSuccess("Responsável redistribuído com sucesso.");
-    onUpdated(result.data);
+    setSuccessMsg("Responsável atualizado.");
+    onUpdated(res.data);
   };
 
-  const handleSubmitForApproval = async (event: React.FormEvent) => {
+  const handleSubmitDeliverable = async (event: React.FormEvent) => {
     event.preventDefault();
-    clearFeedback();
-    const cleanedUrl = submitUrl.trim();
-    if (!cleanedUrl || !isValidHttpUrl(cleanedUrl)) {
-      setFeedbackError(
-        "Informe uma URL válida iniciada por https:// ou http:// para o entregável."
-      );
-      return;
-    }
-
-    setSubmitLoading(true);
-    const result = await api.submitDelivery(
+    setBusy(true);
+    setErrorMsg(null);
+    const res = await api.submitDelivery(
       token,
       delivery.id,
       {
-        delivery_url: cleanedUrl,
+        delivery_url: submitUrl.trim(),
         delivered_date: submitDate || null,
         comment: submitComment.trim() || null,
       },
       referenceDate
     );
-    setSubmitLoading(false);
-
-    if (!result.ok) {
-      setFeedbackError(result.error);
+    setBusy(false);
+    if (!res.ok) {
+      setErrorMsg(res.error);
       return;
     }
-
-    setSubmitComment("");
-    setFeedbackSuccess("Entrega enviada para aprovação final do cliente.");
-    onUpdated(result.data);
+    setSuccessMsg("Entregável enviado para aprovação do cliente.");
+    onUpdated(res.data);
   };
 
   const handleResubmitPlanning = async (event: React.FormEvent) => {
     event.preventDefault();
-    clearFeedback();
-    setResubmitLoading(true);
-    const result = await api.resubmitPlanning(
+    setBusy(true);
+    setErrorMsg(null);
+    const res = await api.resubmitPlanning(
       token,
       delivery.id,
       {
@@ -260,514 +223,494 @@ export function ApprovalPanel({
       },
       referenceDate
     );
-    setResubmitLoading(false);
-
-    if (!result.ok) {
-      setFeedbackError(result.error);
+    setBusy(false);
+    if (!res.ok) {
+      setErrorMsg(res.error);
       return;
     }
-
-    setResubmitComment("");
-    setFeedbackSuccess(
-      "Planejamento revisado e reenviado para aprovação do cliente."
-    );
-    onUpdated(result.data);
+    setSuccessMsg("Planejamento reenviado para aprovação.");
+    onUpdated(res.data);
   };
 
-  const handleOperationalUpdate = async (event: React.FormEvent) => {
+  const handleSaveProperties = async (event: React.FormEvent) => {
     event.preventDefault();
-    clearFeedback();
-
-    if (editDueDate && editDueDate < delivery.requested_date) {
-      setFeedbackError(
-        "O prazo previsto não pode ser anterior à data de solicitação."
-      );
-      return;
-    }
-
-    setEditLoading(true);
-    const result = await api.updateDelivery(
+    setBusy(true);
+    setErrorMsg(null);
+    const res = await api.updateDelivery(
       token,
       delivery.id,
       {
+        title: editTitle.trim(),
         due_date: editDueDate || null,
+        assignee_id: editAssigneeId ? Number(editAssigneeId) : null,
+        squad_id: editSquadId ? Number(editSquadId) : null,
+        delivery_url: editUrl.trim() || null,
         status: editStatus,
         notes: editNotes.trim() || null,
         comment: editComment.trim() || null,
       },
       referenceDate
     );
-    setEditLoading(false);
-
-    if (!result.ok) {
-      setFeedbackError(result.error);
+    setBusy(false);
+    if (!res.ok) {
+      setErrorMsg(res.error);
       return;
     }
-
-    setEditComment("");
-    setFeedbackSuccess("Dados operacionais da entrega atualizados.");
-    onUpdated(result.data);
+    setEditOpen(false);
+    setSuccessMsg("Propriedades atualizadas.");
+    onUpdated(res.data);
   };
 
   return (
     <div className="space-y-4">
-      {feedbackError && (
-        <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-medium text-rose-800">
-          {feedbackError}
-        </div>
-      )}
-
-      {feedbackSuccess && (
-        <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-800">
-          {feedbackSuccess}
-        </div>
-      )}
-
-      {delivery.delivery_url && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-indigo-200/80 bg-indigo-50/40 p-4">
-          <div className="min-w-0 flex-1">
-            <p className="text-xs font-semibold text-slate-900">
-              Arquivo / Documento da Entrega
-            </p>
-            <p className="mt-0.5 truncate text-xs text-slate-600">
-              {delivery.delivery_url}
-            </p>
+      {(delivery.delivery_url || delivery.delivery_reference) && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-[#E5E8EC] bg-white px-4 py-3">
+          <div className="flex min-w-0 items-center gap-2 text-xs text-[#404555]">
+            <Link2 className="h-3.5 w-3.5 shrink-0 text-[#687082]" />
+            <span className="truncate">
+              {delivery.delivery_url || delivery.delivery_reference}
+            </span>
           </div>
-          <a
-            href={delivery.delivery_url}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white shadow-2xs transition hover:bg-indigo-700"
-          >
-            Abrir arquivo da entrega
-            <ExternalLink className="h-3.5 w-3.5" />
-          </a>
+          {delivery.delivery_url && (
+            <a
+              href={delivery.delivery_url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex shrink-0 items-center gap-1 rounded-[6px] bg-[#EEF2FF] px-2.5 py-1 text-xs font-semibold text-[#1649FF] hover:bg-[#dfe7ff]"
+            >
+              <span>Abrir arquivo</span>
+              <ExternalLink className="h-3 w-3" />
+            </a>
+          )}
         </div>
       )}
 
-      {!delivery.delivery_url && delivery.delivery_reference && (
-        <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-700">
-          <span className="font-semibold text-slate-900">
-            Referência informada na origem:{" "}
-          </span>
-          {delivery.delivery_reference}
+      {errorMsg && (
+        <div className="flex items-start gap-2 rounded-[8px] border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800">
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#DC2626]" />
+          <span>{errorMsg}</span>
         </div>
+      )}
+
+      {successMsg && (
+        <div className="flex items-center gap-2 rounded-[8px] border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs text-emerald-800">
+          <Check className="h-3.5 w-3.5 shrink-0 text-[#059669]" />
+          <span>{successMsg}</span>
+        </div>
+      )}
+
+      {isAnalyst && delivery.needs_reassignment && (
+        <form
+          onSubmit={handleQuickReassign}
+          className="rounded-[10px] border border-rose-200 bg-rose-50/60 p-4"
+        >
+          <h3 className="font-display text-xs font-semibold text-[#991B1B]">
+            Entrega sem responsável ativo
+          </h3>
+          <p className="mt-0.5 text-xs text-[#7F1D1D]">
+            Escolha um analista ativo para assumir esta demanda imediatamente.
+          </p>
+          <div className="mt-2.5 flex flex-wrap items-center gap-2">
+            <select
+              required
+              value={quickAssigneeId}
+              onChange={(e) => setQuickAssigneeId(e.target.value)}
+              className="h-8.5 flex-1 rounded-[8px] border border-rose-200 bg-white px-2.5 text-xs text-[#23292E] focus:border-[#1649FF] focus:outline-none"
+            >
+              <option value="">Selecionar analista ativo...</option>
+              {activeAssignees.map((a) => (
+                <option key={a.id} value={String(a.id)}>
+                  {a.name} {a.squad_name ? `· ${a.squad_name}` : ""}
+                </option>
+              ))}
+            </select>
+            <button
+              type="submit"
+              disabled={busy || !quickAssigneeId}
+              className="pressable inline-flex h-8.5 items-center gap-1.5 rounded-[8px] bg-[#DC2626] px-3 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
+            >
+              <UserPlus className="h-3.5 w-3.5" />
+              Atribuir
+            </button>
+          </div>
+        </form>
       )}
 
       {(canDecidePlanning || canDecideFinal) && (
-        <div className="rounded-xl border border-violet-200 bg-white p-5 shadow-xs">
-          <div className="flex items-start justify-between gap-2">
-            <div>
-              <span className="inline-flex items-center rounded-md bg-violet-50 px-2 py-0.5 text-[11px] font-semibold text-violet-700 ring-1 ring-inset ring-violet-600/20">
-                {canDecidePlanning
-                  ? "Etapa 1 · Decisão de Planejamento"
-                  : "Etapa 3 · Aprovação Final da Entrega"}
-              </span>
-              <h3 className="mt-2 text-sm font-bold text-slate-900">
-                {canDecidePlanning
-                  ? "Avalie a pauta/planejamento proposto para liberar a produção"
-                  : "Revise o entregável consolidado e registre o parecer final"}
-              </h3>
-              <p className="mt-0.5 text-xs text-slate-600">
-                {role === "analyst"
-                  ? "Modo demonstração/operação: registre a decisão do cliente ou simule o fluxo de aprovação."
-                  : "Sua decisão atualiza imediatamente o status junto à squad e fica gravada na linha do tempo."}
-              </p>
-            </div>
-          </div>
+        <form
+          onSubmit={(e) =>
+            void handleDecisionSubmit(
+              canDecidePlanning ? "planning" : "final",
+              e
+            )
+          }
+          className="rounded-[10px] border border-[#E5E8EC] bg-white p-4"
+        >
+          <h3 className="font-display text-sm font-semibold text-[#23292E]">
+            {canDecidePlanning
+              ? "Decisão de planejamento"
+              : "Decisão da entrega final"}
+          </h3>
+          <p className="mt-0.5 text-xs text-[#687082]">
+            {canDecidePlanning
+              ? "Valide a pauta/escopo para liberar o início da produção."
+              : "Revise o arquivo entregue e registre sua aprovação ou pedido de ajuste."}
+          </p>
 
-          {decisionMode === null ? (
-            <div className="mt-4 flex flex-wrap gap-2">
-              <button
-                type="button"
-                disabled={decisionLoading}
-                onClick={() =>
-                  void handlePlanningOrFinalDecision(
-                    canDecidePlanning ? "planning" : "final",
-                    "approve"
-                  )
-                }
-                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white shadow-2xs transition hover:bg-emerald-700 disabled:opacity-60"
-              >
-                <Check className="h-4 w-4" />
-                {canDecidePlanning
-                  ? "Aprovar Planejamento"
-                  : "Aprovar Entrega Final"}
-              </button>
-
-              <button
-                type="button"
-                disabled={decisionLoading}
-                onClick={() => setDecisionMode("approve_with_caveats")}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-teal-300 bg-teal-50 px-3.5 py-2 text-xs font-semibold text-teal-800 transition hover:bg-teal-100"
-              >
-                Aprovar com Ressalvas
-              </button>
-
-              <button
-                type="button"
-                disabled={decisionLoading}
-                onClick={() => setDecisionMode("request_changes")}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2 text-xs font-semibold text-amber-900 transition hover:bg-amber-100"
-              >
-                <MessageSquareWarning className="h-3.5 w-3.5" />
-                {canDecidePlanning
-                  ? "Solicitar Ajuste no Planejamento"
-                  : "Solicitar Ajuste"}
-              </button>
-            </div>
-          ) : (
-            <div className="mt-4 space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-3.5">
-              <div className="flex items-center justify-between">
-                <p className="text-xs font-semibold text-slate-900">
-                  {decisionMode === "request_changes"
-                    ? "Detalhe os pontos de ajuste solicitados (incrementa +1 no contador de revisões)"
-                    : "Registre as ressalvas para orientação da equipe"}
-                </p>
-              </div>
-              <textarea
-                rows={3}
-                value={decisionComment}
-                onChange={(e) => setDecisionComment(e.target.value)}
-                placeholder={
-                  decisionMode === "request_changes"
-                    ? "Ex.: Incluir comparativo de palavras-chave transacionais e revisar intenção de busca..."
-                    : "Ex.: Aprovado para seguir, apenas ajustar tom institucional no subtítulo..."
-                }
-                className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none"
-              />
-              <div className="flex items-center justify-end gap-2">
+          <div className="mt-3 grid grid-cols-3 gap-1.5">
+            {(
+              [
+                { key: "approve", label: "Aprovar" },
+                { key: "approve_with_caveats", label: "Com ressalvas" },
+                { key: "request_changes", label: "Pedir ajuste" },
+              ] as const
+            ).map((opt) => {
+              const active = selectedDecision === opt.key;
+              return (
                 <button
+                  key={opt.key}
                   type="button"
-                  onClick={() => {
-                    setDecisionMode(null);
-                    setDecisionComment("");
-                    clearFeedback();
-                  }}
-                  className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100"
-                >
-                  Voltar
-                </button>
-                <button
-                  type="button"
-                  disabled={decisionLoading}
-                  onClick={() =>
-                    void handlePlanningOrFinalDecision(
-                      canDecidePlanning ? "planning" : "final",
-                      decisionMode
-                    )
-                  }
-                  className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold text-white shadow-2xs transition disabled:opacity-60 ${
-                    decisionMode === "request_changes"
-                      ? "bg-amber-600 hover:bg-amber-700"
-                      : "bg-teal-600 hover:bg-teal-700"
+                  onClick={() => setSelectedDecision(opt.key)}
+                  className={`pressable rounded-[8px] border px-2.5 py-2 text-xs font-medium ${
+                    active
+                      ? opt.key === "request_changes"
+                        ? "border-amber-500 bg-amber-50 text-amber-900"
+                        : "border-[#1649FF] bg-[#EEF2FF] text-[#1649FF]"
+                      : "border-[#E5E8EC] bg-white text-[#404555] hover:bg-[#F9FAFB]"
                   }`}
                 >
-                  {decisionLoading
-                    ? "Salvando..."
-                    : decisionMode === "request_changes"
-                      ? "Confirmar Pedido de Ajuste"
-                      : "Confirmar Aprovação c/ Ressalvas"}
+                  {opt.label}
                 </button>
-              </div>
-            </div>
-          )}
-        </div>
+              );
+            })}
+          </div>
+
+          <div className="mt-3">
+            <textarea
+              rows={2}
+              value={decisionComment}
+              onChange={(e) => setDecisionComment(e.target.value)}
+              required={selectedDecision !== "approve"}
+              placeholder={
+                selectedDecision === "approve"
+                  ? "Comentário opcional..."
+                  : selectedDecision === "approve_with_caveats"
+                    ? "Descreva as ressalvas para a equipe (obrigatório)..."
+                    : "Explique o que precisa ser ajustado (obrigatório)..."
+              }
+              className="w-full rounded-[8px] border border-[#E5E8EC] px-3 py-2 text-xs text-[#23292E] placeholder:text-[#8B93A4] focus:border-[#1649FF] focus:outline-none"
+            />
+          </div>
+
+          <div className="mt-3 flex justify-end">
+            <button
+              type="submit"
+              disabled={busy}
+              className="pressable rounded-[8px] bg-[#1649FF] px-4 py-2 text-xs font-semibold text-white hover:bg-[#123CE0] disabled:opacity-50"
+            >
+              {busy ? "Registrando..." : "Confirmar decisão"}
+            </button>
+          </div>
+        </form>
       )}
 
-      {role === "client" && !canDecidePlanning && !canDecideFinal && (
-        <div className="rounded-xl border border-slate-200 bg-white p-4">
-          <p className="text-xs font-semibold text-slate-900">
-            Status atual: {STATUS_LABELS[delivery.status] || delivery.status}
+      {canSubmitForApproval && (
+        <form
+          onSubmit={handleSubmitDeliverable}
+          className="rounded-[10px] border border-[#E5E8EC] bg-white p-4"
+        >
+          <h3 className="font-display text-sm font-semibold text-[#23292E]">
+            Enviar entregável para aprovação
+          </h3>
+          <p className="mt-0.5 text-xs text-[#687082]">
+            Anexe o link final para notificar e liberar a avaliação do cliente.
           </p>
-          <p className="mt-1 text-xs text-slate-600">
-            {delivery.status === "approved"
-              ? "Esta entrega já foi aprovada e concluída. O histórico completo permanece disponível na linha do tempo."
-              : delivery.status === "cancelled"
-                ? "Esta demanda encontra-se cancelada."
-                : "Nenhuma ação pendente do seu lado neste momento — nossa equipe está atuando nesta etapa."}
-          </p>
-        </div>
-      )}
 
-      {role === "analyst" && (
-        <div className="space-y-4">
-          <form
-            onSubmit={handleReassign}
-            className={`rounded-xl border p-4 shadow-2xs space-y-3 ${
-              delivery.needs_reassignment
-                ? "border-rose-300 bg-rose-50/50"
-                : "border-slate-200 bg-white"
-            }`}
-          >
-            <div className="flex items-start gap-2">
-              {delivery.needs_reassignment ? (
-                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
-              ) : (
-                <UserCheck className="mt-0.5 h-4 w-4 shrink-0 text-slate-500" />
-              )}
-              <div>
-                <h3 className="text-xs font-bold text-slate-900">
-                  {delivery.needs_reassignment
-                    ? `Atenção: Demanda órfã alocada a ${
-                        delivery.assignee_name || "sem responsável"
-                      } (inativo)`
-                    : "Redistribuir Responsável"}
-                </h3>
-                <p className="text-[11px] text-slate-600">
-                  {delivery.needs_reassignment
-                    ? "Transfira imediatamente para um analista ativo para destravar o SLA e remover o alerta operacional."
-                    : "Altera o analista responsável e sincroniza a squad automaticamente."}
-                </p>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-              <select
-                value={reassignAssigneeId}
-                onChange={(e) => setReassignAssigneeId(e.target.value)}
-                className="h-9 rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none"
-              >
-                <option value="">Selecionar analista ativo...</option>
-                {activeAssignees.map((assignee) => (
-                  <option key={assignee.id} value={String(assignee.id)}>
-                    {assignee.name}
-                    {assignee.squad_name ? ` (${assignee.squad_name})` : ""}
-                  </option>
-                ))}
-              </select>
-
+          <div className="mt-3 space-y-2.5">
+            <div>
+              <label className="mb-1 block text-xs font-medium text-[#404555]">
+                URL do entregável *
+              </label>
               <input
-                type="text"
-                value={reassignComment}
-                onChange={(e) => setReassignComment(e.target.value)}
-                placeholder="Motivo da redistribuição (opcional)"
-                className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none"
+                type="url"
+                required
+                value={submitUrl}
+                onChange={(e) => setSubmitUrl(e.target.value)}
+                placeholder="https://docs.google.com/..."
+                className="h-8.5 w-full rounded-[8px] border border-[#E5E8EC] px-3 text-xs text-[#23292E] focus:border-[#1649FF] focus:outline-none"
               />
             </div>
 
-            <div className="flex justify-end">
-              <button
-                type="submit"
-                disabled={reassignLoading}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold text-white transition disabled:opacity-60 ${
-                  delivery.needs_reassignment
-                    ? "bg-rose-600 hover:bg-rose-700"
-                    : "bg-slate-900 hover:bg-slate-800"
-                }`}
-              >
-                <UserCheck className="h-3.5 w-3.5" />
-                {reassignLoading ? "Redistribuindo..." : "Assumir / Redistribuir"}
-              </button>
-            </div>
-          </form>
-
-          {canAnalystResubmitPlanning && (
-            <form
-              onSubmit={handleResubmitPlanning}
-              className="rounded-xl border border-amber-200 bg-amber-50/40 p-4 shadow-2xs space-y-3"
-            >
-              <div>
-                <h3 className="text-xs font-bold text-amber-950">
-                  Reenviar Planejamento Revisado ao Cliente
-                </h3>
-                <p className="text-[11px] text-amber-900/80">
-                  O cliente solicitou ajustes na pauta. Atualize o prazo se necessário e reenvie para aprovação de planejamento.
-                </p>
-              </div>
-              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                <div>
-                  <label className="mb-1 block text-[11px] font-semibold text-slate-700">
-                    Prazo Previsto
-                  </label>
-                  <input
-                    type="date"
-                    value={resubmitDueDate}
-                    onChange={(e) => setResubmitDueDate(e.target.value)}
-                    className="h-9 w-full rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-900 tabular-nums focus:border-indigo-500 focus:outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-[11px] font-semibold text-slate-700">
-                    Resumo das correções feitas
-                  </label>
-                  <input
-                    type="text"
-                    value={resubmitComment}
-                    onChange={(e) => setResubmitComment(e.target.value)}
-                    placeholder="Ex.: Pauta ajustada conforme feedback do cliente"
-                    className="h-9 w-full rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none"
-                  />
-                </div>
-              </div>
-              <div className="flex justify-end">
-                <button
-                  type="submit"
-                  disabled={resubmitLoading}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-amber-700 disabled:opacity-60"
-                >
-                  <RefreshCw className="h-3.5 w-3.5" />
-                  {resubmitLoading
-                    ? "Reenviando..."
-                    : "Reenviar Planejamento Revisado"}
-                </button>
-              </div>
-            </form>
-          )}
-
-          {canAnalystSubmitFinal && (
-            <form
-              onSubmit={handleSubmitForApproval}
-              className="rounded-xl border border-indigo-200 bg-white p-4 shadow-2xs space-y-3"
-            >
-              <div>
-                <h3 className="text-xs font-bold text-slate-900">
-                  Enviar para Aprovação Final do Cliente
-                </h3>
-                <p className="text-[11px] text-slate-500">
-                  Disponibilize o link final validado para mover a entrega para a fila de aprovação do cliente.
-                </p>
-              </div>
-
-              <div>
-                <label className="mb-1 block text-[11px] font-semibold text-slate-700">
-                  URL do Entregável *
-                </label>
-                <input
-                  type="url"
-                  required
-                  value={submitUrl}
-                  onChange={(e) => setSubmitUrl(e.target.value)}
-                  placeholder="https://drive.google.com/file/d/..."
-                  className="h-9 w-full rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none"
-                />
-              </div>
-
-              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                <div>
-                  <label className="mb-1 block text-[11px] font-semibold text-slate-700">
-                    Data de Entrega
-                  </label>
-                  <input
-                    type="date"
-                    value={submitDate}
-                    onChange={(e) => setSubmitDate(e.target.value)}
-                    className="h-9 w-full rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-900 tabular-nums focus:border-indigo-500 focus:outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-[11px] font-semibold text-slate-700">
-                    Mensagem para o Cliente (opcional)
-                  </label>
-                  <input
-                    type="text"
-                    value={submitComment}
-                    onChange={(e) => setSubmitComment(e.target.value)}
-                    placeholder="Ex.: Versão final revisada pela squad"
-                    className="h-9 w-full rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none"
-                  />
-                </div>
-              </div>
-
-              <div className="flex justify-end">
-                <button
-                  type="submit"
-                  disabled={submitLoading}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-1.5 text-xs font-semibold text-white shadow-2xs transition hover:bg-indigo-700 disabled:opacity-60"
-                >
-                  <Send className="h-3.5 w-3.5" />
-                  {submitLoading
-                    ? "Enviando..."
-                    : "Enviar para Aprovação Final do Cliente"}
-                </button>
-              </div>
-            </form>
-          )}
-
-          <form
-            onSubmit={handleOperationalUpdate}
-            className="rounded-xl border border-slate-200 bg-white p-4 shadow-2xs space-y-3"
-          >
-            <div className="flex items-center gap-2">
-              <Settings2 className="h-4 w-4 text-slate-500" />
-              <div>
-                <h3 className="text-xs font-bold text-slate-900">
-                  Gestão Operacional (Prazo, Status & Observações)
-                </h3>
-                <p className="text-[11px] text-slate-500">
-                  Alterações de prazo ou status geram eventos auditáveis na linha do tempo.
-                </p>
-              </div>
-            </div>
-
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
               <div>
-                <label className="mb-1 block text-[11px] font-semibold text-slate-700">
-                  Prazo Previsto
+                <label className="mb-1 block text-xs font-medium text-[#404555]">
+                  Data do envio
                 </label>
                 <input
                   type="date"
-                  value={editDueDate}
-                  onChange={(e) => setEditDueDate(e.target.value)}
-                  className="h-9 w-full rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-900 tabular-nums focus:border-indigo-500 focus:outline-none"
+                  value={submitDate}
+                  onChange={(e) => setSubmitDate(e.target.value)}
+                  className="h-8.5 w-full rounded-[8px] border border-[#E5E8EC] px-2.5 text-xs text-[#23292E] tabular-nums focus:border-[#1649FF] focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-[#404555]">
+                  Nota ao cliente (opcional)
+                </label>
+                <input
+                  type="text"
+                  value={submitComment}
+                  onChange={(e) => setSubmitComment(e.target.value)}
+                  placeholder="Resumo da entrega..."
+                  className="h-8.5 w-full rounded-[8px] border border-[#E5E8EC] px-2.5 text-xs text-[#23292E] focus:border-[#1649FF] focus:outline-none"
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="mt-3 flex justify-end">
+            <button
+              type="submit"
+              disabled={busy}
+              className="pressable inline-flex items-center gap-1.5 rounded-[8px] bg-[#1649FF] px-4 py-2 text-xs font-semibold text-white hover:bg-[#123CE0] disabled:opacity-50"
+            >
+              <Send className="h-3.5 w-3.5" />
+              {busy ? "Enviando..." : "Enviar para aprovação"}
+            </button>
+          </div>
+        </form>
+      )}
+
+      {canResubmitPlanning && (
+        <form
+          onSubmit={handleResubmitPlanning}
+          className="rounded-[10px] border border-[#E5E8EC] bg-white p-4"
+        >
+          <h3 className="font-display text-sm font-semibold text-[#23292E]">
+            Reenviar planejamento revisado
+          </h3>
+          <p className="mt-0.5 text-xs text-[#687082]">
+            Após ajustar o escopo pedido pelo cliente, devolva para validação.
+          </p>
+
+          <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            <div>
+              <label className="mb-1 block text-xs font-medium text-[#404555]">
+                Prazo previsto
+              </label>
+              <input
+                type="date"
+                value={resubmitDueDate}
+                onChange={(e) => setResubmitDueDate(e.target.value)}
+                className="h-8.5 w-full rounded-[8px] border border-[#E5E8EC] px-2.5 text-xs text-[#23292E] tabular-nums focus:border-[#1649FF] focus:outline-none"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-medium text-[#404555]">
+                O que foi ajustado
+              </label>
+              <input
+                type="text"
+                value={resubmitComment}
+                onChange={(e) => setResubmitComment(e.target.value)}
+                placeholder="Resumo da revisão..."
+                className="h-8.5 w-full rounded-[8px] border border-[#E5E8EC] px-2.5 text-xs text-[#23292E] focus:border-[#1649FF] focus:outline-none"
+              />
+            </div>
+          </div>
+
+          <div className="mt-3 flex justify-end">
+            <button
+              type="submit"
+              disabled={busy}
+              className="pressable rounded-[8px] bg-[#1649FF] px-4 py-2 text-xs font-semibold text-white hover:bg-[#123CE0] disabled:opacity-50"
+            >
+              {busy ? "Reenviando..." : "Reenviar planejamento"}
+            </button>
+          </div>
+        </form>
+      )}
+
+      {!isAnalyst && !canDecidePlanning && !canDecideFinal && (
+        <div className="rounded-[10px] border border-[#E5E8EC] bg-[#F9FAFB] px-4 py-3 text-xs text-[#687082]">
+          Situação atual:{" "}
+          <strong className="font-semibold text-[#23292E]">
+            {STATUS_LABELS[delivery.status] || delivery.status}
+          </strong>
+          . Nenhuma ação sua é necessária nesta etapa.
+        </div>
+      )}
+
+      {isAnalyst && (
+        <div className="overflow-hidden rounded-[10px] border border-[#E5E8EC] bg-white">
+          <button
+            type="button"
+            onClick={() => setEditOpen((prev) => !prev)}
+            className="flex w-full items-center justify-between px-4 py-3 text-left text-xs font-medium text-[#404555] hover:bg-[#F9FAFB]"
+          >
+            <span className="flex items-center gap-2">
+              <SlidersHorizontal className="h-3.5 w-3.5 text-[#687082]" />
+              <span>Editar propriedades e observações internas</span>
+            </span>
+            {editOpen ? (
+              <ChevronUp className="h-3.5 w-3.5 text-[#687082]" />
+            ) : (
+              <ChevronDown className="h-3.5 w-3.5 text-[#687082]" />
+            )}
+          </button>
+
+          {editOpen && (
+            <form
+              onSubmit={handleSaveProperties}
+              className="space-y-3 border-t border-[#E5E8EC] p-4"
+            >
+              <div>
+                <label className="mb-1 block text-xs font-medium text-[#404555]">
+                  Título da entrega
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={editTitle}
+                  onChange={(e) => setEditTitle(e.target.value)}
+                  className="h-8.5 w-full rounded-[8px] border border-[#E5E8EC] px-3 text-xs text-[#23292E] focus:border-[#1649FF] focus:outline-none"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-[#404555]">
+                    Responsável ativo
+                  </label>
+                  <select
+                    value={editAssigneeId}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setEditAssigneeId(val);
+                      const chosen = activeAssignees.find(
+                        (a) => String(a.id) === val
+                      );
+                      if (chosen?.squad_id) {
+                        setEditSquadId(String(chosen.squad_id));
+                      }
+                    }}
+                    className="h-8.5 w-full rounded-[8px] border border-[#E5E8EC] bg-white px-2.5 text-xs text-[#23292E] focus:border-[#1649FF] focus:outline-none"
+                  >
+                    <option value="">Sem responsável</option>
+                    {activeAssignees.map((a) => (
+                      <option key={a.id} value={String(a.id)}>
+                        {a.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-[#404555]">
+                    Squad
+                  </label>
+                  <select
+                    value={editSquadId}
+                    onChange={(e) => setEditSquadId(e.target.value)}
+                    className="h-8.5 w-full rounded-[8px] border border-[#E5E8EC] bg-white px-2.5 text-xs text-[#23292E] focus:border-[#1649FF] focus:outline-none"
+                  >
+                    <option value="">Sem squad</option>
+                    {(metadata?.squads || []).map((sq) => (
+                      <option key={sq.id} value={String(sq.id)}>
+                        {sq.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-[#404555]">
+                    Prazo previsto
+                  </label>
+                  <input
+                    type="date"
+                    value={editDueDate}
+                    onChange={(e) => setEditDueDate(e.target.value)}
+                    className="h-8.5 w-full rounded-[8px] border border-[#E5E8EC] px-2.5 text-xs text-[#23292E] tabular-nums focus:border-[#1649FF] focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-[#404555]">
+                    Etapa administrativa
+                  </label>
+                  <select
+                    value={editStatus}
+                    onChange={(e) =>
+                      setEditStatus(e.target.value as DeliveryStatus)
+                    }
+                    className="h-8.5 w-full rounded-[8px] border border-[#E5E8EC] bg-white px-2.5 text-xs text-[#23292E] focus:border-[#1649FF] focus:outline-none"
+                  >
+                    {(metadata?.statuses || []).map((st) => (
+                      <option key={st.key} value={st.key}>
+                        {st.label_pt}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-[#404555]">
+                  Link do documento
+                </label>
+                <input
+                  type="url"
+                  value={editUrl}
+                  onChange={(e) => setEditUrl(e.target.value)}
+                  placeholder="https://..."
+                  className="h-8.5 w-full rounded-[8px] border border-[#E5E8EC] px-3 text-xs text-[#23292E] focus:border-[#1649FF] focus:outline-none"
                 />
               </div>
 
               <div>
-                <label className="mb-1 block text-[11px] font-semibold text-slate-700">
-                  Status Operacional
+                <label className="mb-1 block text-xs font-medium text-[#404555]">
+                  Observações internas (visíveis apenas para a Agência)
                 </label>
-                <select
-                  value={editStatus}
-                  onChange={(e) =>
-                    setEditStatus(e.target.value as DeliveryStatus)
-                  }
-                  className="h-9 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none"
-                >
-                  {metadata?.statuses.map((st) => (
-                    <option key={st.key} value={st.key}>
-                      {st.label_pt}
-                    </option>
-                  ))}
-                </select>
+                <textarea
+                  rows={2}
+                  value={editNotes}
+                  onChange={(e) => setEditNotes(e.target.value)}
+                  className="w-full rounded-[8px] border border-[#E5E8EC] px-3 py-2 text-xs text-[#23292E] focus:border-[#1649FF] focus:outline-none"
+                />
               </div>
-            </div>
 
-            <div>
-              <label className="mb-1 block text-[11px] font-semibold text-slate-700">
-                Observações Internas / Escopo
-              </label>
-              <textarea
-                rows={2}
-                value={editNotes}
-                onChange={(e) => setEditNotes(e.target.value)}
-                className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none"
-              />
-            </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-[#404555]">
+                  Nota no histórico (opcional)
+                </label>
+                <input
+                  type="text"
+                  value={editComment}
+                  onChange={(e) => setEditComment(e.target.value)}
+                  placeholder="Motivo da alteração..."
+                  className="h-8.5 w-full rounded-[8px] border border-[#E5E8EC] px-3 text-xs text-[#23292E] focus:border-[#1649FF] focus:outline-none"
+                />
+              </div>
 
-            <div>
-              <label className="mb-1 block text-[11px] font-semibold text-slate-700">
-                Justificativa no Histórico (opcional)
-              </label>
-              <input
-                type="text"
-                value={editComment}
-                onChange={(e) => setEditComment(e.target.value)}
-                placeholder="Ex.: Prazo renegociado em alinhamento quinzenal com o cliente"
-                className="h-9 w-full rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none"
-              />
-            </div>
-
-            <div className="flex justify-end">
-              <button
-                type="submit"
-                disabled={editLoading}
-                className="rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-800 transition hover:bg-slate-50 disabled:opacity-60"
-              >
-                {editLoading ? "Salvando..." : "Salvar Alterações"}
-              </button>
-            </div>
-          </form>
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setEditOpen(false)}
+                  className="rounded-[8px] border border-[#E5E8EC] px-3 py-1.5 text-xs font-medium text-[#404555] hover:bg-[#F6F8F9]"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="pressable rounded-[8px] bg-[#0E0E10] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-zinc-800 disabled:opacity-50"
+                >
+                  {busy ? "Salvando..." : "Salvar alterações"}
+                </button>
+              </div>
+            </form>
+          )}
         </div>
       )}
     </div>

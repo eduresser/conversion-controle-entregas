@@ -1300,3 +1300,193 @@ def test_dashboard_clients_lazy_load_batches_and_per_stage_kanban_isolation(
     )
     assert cancelled_col["total"] == 1
     assert cancelled_col["items"][0]["id"] == cancelled_item.id
+
+
+def test_logical_action_inbox_stages_are_mutually_exclusive_and_match_analyst_action_count(
+    api_client: TestClient,
+    db_session: Session,
+) -> None:
+    actors = _seed_operational_actors(db_session)
+    client_a: Client = actors["client_a"]  # type: ignore[assignment]
+    squad_azul: Squad = actors["squad_azul"]  # type: ignore[assignment]
+    squad_verde: Squad = actors["squad_verde"]  # type: ignore[assignment]
+    ana: Assignee = actors["ana"]  # type: ignore[assignment]
+    bruno: Assignee = actors["bruno"]  # type: ignore[assignment]
+
+    d_orphan_in_prod = Delivery(
+        legacy_id=3001,
+        client_id=client_a.id,
+        squad_id=squad_verde.id,
+        assignee_id=bruno.id,
+        delivery_type=DeliveryType.CONTENT.value,
+        title="Órfã em produção com analista inativo",
+        requested_date=date(2026, 10, 1),
+        due_date=date(2026, 10, 12),
+        status=DeliveryStatus.IN_PRODUCTION.value,
+        planning_approval_status=ApprovalStatus.APPROVED.value,
+        final_approval_status=ApprovalStatus.PENDING.value,
+        revision_count=0,
+        quality_flags=["inactive_assignee_open"],
+    )
+    d_orphan_changes = Delivery(
+        legacy_id=3002,
+        client_id=client_a.id,
+        squad_id=None,
+        assignee_id=None,
+        delivery_type=DeliveryType.ANALYSIS.value,
+        title="Órfã sem analista com ajuste solicitado",
+        requested_date=date(2026, 10, 2),
+        due_date=date(2026, 10, 14),
+        status=DeliveryStatus.CHANGES_REQUESTED.value,
+        planning_approval_status=ApprovalStatus.REJECTED.value,
+        final_approval_status=ApprovalStatus.PENDING.value,
+        revision_count=1,
+        quality_flags=[],
+    )
+    d_plan_changes = Delivery(
+        legacy_id=3003,
+        client_id=client_a.id,
+        squad_id=squad_azul.id,
+        assignee_id=ana.id,
+        delivery_type=DeliveryType.CONTENT.value,
+        title="Pauta devolvida pelo cliente",
+        requested_date=date(2026, 10, 3),
+        due_date=date(2026, 10, 18),
+        status=DeliveryStatus.CHANGES_REQUESTED.value,
+        planning_approval_status=ApprovalStatus.REJECTED.value,
+        final_approval_status=ApprovalStatus.PENDING.value,
+        revision_count=1,
+        quality_flags=[],
+    )
+    d_in_prod = Delivery(
+        legacy_id=3004,
+        client_id=client_a.id,
+        squad_id=squad_azul.id,
+        assignee_id=ana.id,
+        delivery_type=DeliveryType.REPORT.value,
+        title="Relatório em produção com Ana",
+        requested_date=date(2026, 10, 4),
+        due_date=date(2026, 10, 10),
+        status=DeliveryStatus.IN_PRODUCTION.value,
+        planning_approval_status=ApprovalStatus.NOT_APPLICABLE.value,
+        final_approval_status=ApprovalStatus.PENDING.value,
+        revision_count=0,
+        quality_flags=[],
+    )
+    d_final_changes = Delivery(
+        legacy_id=3005,
+        client_id=client_a.id,
+        squad_id=squad_azul.id,
+        assignee_id=ana.id,
+        delivery_type=DeliveryType.ANALYSIS.value,
+        title="Entrega final devolvida para revisão",
+        requested_date=date(2026, 10, 5),
+        due_date=date(2026, 10, 22),
+        delivered_date=date(2026, 10, 20),
+        delivery_url="https://docs.google.com/document/d/rev1",
+        status=DeliveryStatus.CHANGES_REQUESTED.value,
+        planning_approval_status=ApprovalStatus.APPROVED.value,
+        final_approval_status=ApprovalStatus.REJECTED.value,
+        revision_count=1,
+        quality_flags=[],
+    )
+    d_awaiting_client = Delivery(
+        legacy_id=3006,
+        client_id=client_a.id,
+        squad_id=squad_azul.id,
+        assignee_id=ana.id,
+        delivery_type=DeliveryType.CONTENT.value,
+        title="Pauta aguardando aprovação do cliente",
+        requested_date=date(2026, 10, 6),
+        due_date=date(2026, 10, 28),
+        status=DeliveryStatus.PENDING_PLANNING.value,
+        planning_approval_status=ApprovalStatus.PENDING.value,
+        final_approval_status=ApprovalStatus.PENDING.value,
+        revision_count=0,
+        quality_flags=[],
+    )
+    db_session.add_all(
+        [
+            d_orphan_in_prod,
+            d_orphan_changes,
+            d_plan_changes,
+            d_in_prod,
+            d_final_changes,
+            d_awaiting_client,
+        ]
+    )
+    db_session.commit()
+
+    analyst_headers = _login_headers(api_client, "analista@conversion.com.br")
+    client_headers = _login_headers(api_client, "cliente.vertice@conversion.com.br")
+
+    s1 = api_client.get(
+        "/api/deliveries",
+        headers=analyst_headers,
+        params={"needs_reassignment_only": "true", "reference_date": "2026-10-31"},
+    ).json()
+    s2 = api_client.get(
+        "/api/deliveries",
+        headers=analyst_headers,
+        params={
+            "has_active_assignee_only": "true",
+            "status": "changes_requested",
+            "changes_scope": "planning",
+            "reference_date": "2026-10-31",
+        },
+    ).json()
+    s3 = api_client.get(
+        "/api/deliveries",
+        headers=analyst_headers,
+        params={
+            "has_active_assignee_only": "true",
+            "status": "in_production",
+            "reference_date": "2026-10-31",
+        },
+    ).json()
+    s4 = api_client.get(
+        "/api/deliveries",
+        headers=analyst_headers,
+        params={
+            "has_active_assignee_only": "true",
+            "status": "changes_requested",
+            "changes_scope": "final",
+            "reference_date": "2026-10-31",
+        },
+    ).json()
+
+    s1_ids = {i["id"] for i in s1["items"]}
+    s2_ids = {i["id"] for i in s2["items"]}
+    s3_ids = {i["id"] for i in s3["items"]}
+    s4_ids = {i["id"] for i in s4["items"]}
+
+    assert s1_ids == {d_orphan_in_prod.id, d_orphan_changes.id}
+    assert s2_ids == {d_plan_changes.id}
+    assert s3_ids == {d_in_prod.id}
+    assert s4_ids == {d_final_changes.id}
+    assert len(s1_ids | s2_ids | s3_ids | s4_ids) == (
+        len(s1_ids) + len(s2_ids) + len(s3_ids) + len(s4_ids)
+    )
+
+    summary_analyst = api_client.get(
+        "/api/dashboard/summary",
+        headers=analyst_headers,
+        params={"reference_date": "2026-10-31"},
+    ).json()
+    assert summary_analyst["analyst_action_count"] == 5
+    assert summary_analyst["awaiting_client_action"] == 1
+
+    summary_client = api_client.get(
+        "/api/dashboard/summary",
+        headers=client_headers,
+        params={"reference_date": "2026-10-31"},
+    ).json()
+    assert summary_client["analyst_action_count"] == 0
+    assert summary_client["awaiting_client_action"] == 1
+
+    client_active_probe = api_client.get(
+        "/api/deliveries",
+        headers=client_headers,
+        params={"has_active_assignee_only": "true"},
+    ).json()
+    assert client_active_probe["total"] == 0

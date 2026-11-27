@@ -16,6 +16,7 @@ DeliveryStatusLiteral = Literal[
     "cancelled",
 ]
 ApprovalDecisionLiteral = Literal["approve", "approve_with_caveats", "request_changes"]
+ChangesScopeLiteral = Literal["planning", "final"]
 DeliverySortByLiteral = Literal[
     "priority",
     "due_date",
@@ -156,6 +157,7 @@ class DashboardSummaryResponse(BaseModel):
     on_track_open: int
     awaiting_client_action: int
     needs_reassignment: int
+    analyst_action_count: int = 0
     delivered_late_historical: int
     approved_total: int
     cancelled_total: int

@@ -670,6 +670,10 @@ def get_dashboard_summary(
                     WHERE f.status_key IN ('pending_planning', 'pending_approval')
                 ) AS awaiting_client_action,
                 COUNT(*) FILTER (WHERE f.needs_reassignment = TRUE) AS needs_reassignment,
+                COUNT(*) FILTER (
+                    WHERE f.needs_reassignment = TRUE
+                       OR f.status_key IN ('in_production', 'changes_requested')
+                ) AS analyst_action_count,
                 COUNT(*) FILTER (WHERE f.is_delivered_late = TRUE) AS delivered_late_historical,
                 COUNT(*) FILTER (WHERE f.status_key = 'approved') AS approved_total,
                 COUNT(*) FILTER (WHERE f.status_key = 'cancelled') AS cancelled_total,
@@ -858,6 +862,7 @@ def get_dashboard_summary(
         on_track_open=int(kpi_row["on_track_open"]),
         awaiting_client_action=int(kpi_row["awaiting_client_action"]),
         needs_reassignment=int(kpi_row["needs_reassignment"]) if is_analyst else 0,
+        analyst_action_count=int(kpi_row["analyst_action_count"]) if is_analyst else 0,
         delivered_late_historical=int(kpi_row["delivered_late_historical"]),
         approved_total=int(kpi_row["approved_total"]),
         cancelled_total=int(kpi_row["cancelled_total"]),
@@ -985,6 +990,8 @@ def list_deliveries(
     delivered_on_time_only: bool = False,
     awaiting_client_only: bool = False,
     needs_reassignment_only: bool = False,
+    has_active_assignee_only: bool = False,
+    changes_scope: str | None = None,
     has_quality_flags: bool = False,
     quality_flag: str | None = None,
     open_only: bool = False,
@@ -1066,6 +1073,24 @@ def list_deliveries(
             )
         else:
             stmt = stmt.where(Delivery.id == -1)
+    if has_active_assignee_only:
+        if is_analyst:
+            stmt = stmt.where(
+                Delivery.assignee_id.is_not(None),
+                Assignee.is_active.is_(True),
+            )
+        else:
+            stmt = stmt.where(Delivery.id == -1)
+    if changes_scope == "planning":
+        stmt = stmt.where(
+            Delivery.status == DeliveryStatus.CHANGES_REQUESTED.value,
+            Delivery.planning_approval_status == ApprovalStatus.REJECTED.value,
+        )
+    elif changes_scope == "final":
+        stmt = stmt.where(
+            Delivery.status == DeliveryStatus.CHANGES_REQUESTED.value,
+            Delivery.planning_approval_status != ApprovalStatus.REJECTED.value,
+        )
     if has_quality_flags:
         if is_analyst:
             stmt = stmt.where(

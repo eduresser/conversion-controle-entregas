@@ -37,7 +37,7 @@ import type {
 import {
   INITIAL_FILTERS,
   buildLoginRedirectUrl,
-  formatRefDateForUrl,
+  consumeRedirectNotice,
   parseWorkspaceUrlState,
   resolveAssigneeFilterId,
   serializeWorkspaceUrl,
@@ -65,15 +65,7 @@ const COLUMNS_STORAGE_PREFIX = "conversion_visible_cols_";
 function WorkspaceScreen() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const {
-    user,
-    token,
-    isHydrated,
-    referenceDate,
-    referenceMode,
-    logout,
-    applyReferenceParam,
-  } = useAuth();
+  const { user, token, isHydrated, referenceDate, logout } = useAuth();
 
   const urlState = useMemo(
     () => parseWorkspaceUrlState(searchParams, user),
@@ -110,14 +102,7 @@ function WorkspaceScreen() {
       updater: (current: WorkspaceUrlState) => WorkspaceUrlState,
       historyMode: "push" | "replace" = "replace"
     ) => {
-      const baseRefParam =
-        urlState.refDateParam ??
-        formatRefDateForUrl(referenceMode, referenceDate);
-      const nextState = updater({
-        ...urlState,
-        refDateParam: baseRefParam,
-        notice: null,
-      });
+      const nextState = updater(urlState);
       const nextUrl = serializeWorkspaceUrl(nextState);
       if (nextUrl === currentPathWithSearch) {
         return;
@@ -128,12 +113,8 @@ function WorkspaceScreen() {
         router.replace(nextUrl, { scroll: false });
       }
     },
-    [urlState, referenceMode, referenceDate, currentPathWithSearch, router]
+    [urlState, currentPathWithSearch, router]
   );
-
-  useEffect(() => {
-    applyReferenceParam(urlState.refDateParam);
-  }, [urlState.refDateParam, applyReferenceParam]);
 
   useEffect(() => {
     setSearchInput(urlState.filters.search);
@@ -149,13 +130,9 @@ function WorkspaceScreen() {
     if (!isHydrated || !user || !token) {
       return;
     }
-    if (urlState.notice === "restricted_delivery") {
-      setInfoBanner(
-        "A entrega acessada no link não pertence à carteira atual. Exibindo suas entregas disponíveis."
-      );
-      const cleanState: WorkspaceUrlState = { ...urlState, notice: null };
-      router.replace(serializeWorkspaceUrl(cleanState), { scroll: false });
-      return;
+    const flashMessage = consumeRedirectNotice();
+    if (flashMessage) {
+      setInfoBanner(flashMessage);
     }
     const canonicalUrl = serializeWorkspaceUrl(urlState);
     if (canonicalUrl !== currentPathWithSearch) {
@@ -650,19 +627,8 @@ function WorkspaceScreen() {
       serializeWorkspaceUrl({
         ...urlState,
         deliveryId: null,
-        notice: null,
-        refDateParam:
-          urlState.refDateParam ??
-          formatRefDateForUrl(referenceMode, referenceDate),
       }),
-    [urlState, referenceMode, referenceDate]
-  );
-
-  const effectiveRefDateParam = useMemo(
-    () =>
-      urlState.refDateParam ??
-      formatRefDateForUrl(referenceMode, referenceDate),
-    [urlState.refDateParam, referenceMode, referenceDate]
+    [urlState]
   );
 
   if (!isHydrated || !user || !token) {
@@ -921,7 +887,6 @@ function WorkspaceScreen() {
         role={user.role}
         token={token}
         referenceDate={referenceDate}
-        refDateParam={effectiveRefDateParam}
         returnHref={returnHrefWithoutDrawer}
         metadata={metadata}
         onClose={handleCloseDeliveryDrawer}

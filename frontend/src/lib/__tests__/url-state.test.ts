@@ -87,7 +87,7 @@ test("inbox section sanitization keeps role-valid sections and drops incompatibl
   );
 });
 
-test("serializeWorkspaceUrl omits default parameters and preserves Insights drill-down context", () => {
+test("serializeWorkspaceUrl omits default and evaluation-only parameters while preserving Insights drill-down context", () => {
   const noisyDefaults = new URLSearchParams(
     "view=deliveries&layout=table&filter=all&sort=priority&dir=asc&page=1&size=25&ref_date=2026-10-31"
   );
@@ -108,10 +108,9 @@ test("serializeWorkspaceUrl omits default parameters and preserves Insights dril
   assert.equal(parsed.page, 2);
   assert.equal(parsed.pageSize, 50);
   assert.equal(parsed.fromView, "insights");
-  assert.equal(parsed.refDateParam, "today");
   assert.equal(
     serializeWorkspaceUrl(parsed),
-    "/?squad=none&month=2026-09&filter=delivered_late&sort=revisions&dir=desc&page=2&size=50&from=insights&ref_date=today"
+    "/?squad=none&month=2026-09&filter=delivered_late&sort=revisions&dir=desc&page=2&size=50&from=insights"
   );
 });
 

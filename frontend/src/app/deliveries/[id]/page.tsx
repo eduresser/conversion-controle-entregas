@@ -11,26 +11,18 @@ import { useAuth } from "@/lib/auth-context";
 import type { DeliveryDetail, MetadataResponse } from "@/lib/types";
 import {
   buildLoginRedirectUrl,
-  parseRefDateParam,
   sanitizeInternalPath,
+  setRedirectNotice,
 } from "@/lib/url-state";
 
 function DeliveryDetailScreen() {
   const params = useParams<{ id: string }>();
   const router = useRouter();
   const searchParams = useSearchParams();
-  const {
-    user,
-    token,
-    isHydrated,
-    referenceDate,
-    logout,
-    applyReferenceParam,
-  } = useAuth();
+  const { user, token, isHydrated, referenceDate, logout } = useAuth();
 
   const deliveryId = Number(params?.id);
   const rawFrom = searchParams.get("from");
-  const rawRefDate = searchParams.get("ref_date");
 
   const [detail, setDetail] = useState<DeliveryDetail | null>(null);
   const [metadata, setMetadata] = useState<MetadataResponse | null>(null);
@@ -63,10 +55,6 @@ function DeliveryDetailScreen() {
   }, [backHref, user?.role]);
 
   useEffect(() => {
-    applyReferenceParam(parseRefDateParam(rawRefDate));
-  }, [rawRefDate, applyReferenceParam]);
-
-  useEffect(() => {
     if (isHydrated && (!user || !token)) {
       router.replace(buildLoginRedirectUrl(currentPathWithSearch));
     }
@@ -96,11 +84,10 @@ function DeliveryDetailScreen() {
         return;
       }
       if (detailRes.status === 403) {
-        const refSuffix =
-          rawRefDate && parseRefDateParam(rawRefDate)
-            ? `&ref_date=${encodeURIComponent(rawRefDate)}`
-            : "";
-        router.replace(`/?notice=restricted_delivery${refSuffix}`);
+        setRedirectNotice(
+          "A entrega acessada no link não pertence à carteira atual. Exibindo suas entregas disponíveis."
+        );
+        router.replace(backHref);
         return;
       }
       setErrorMessage(detailRes.error);
@@ -111,15 +98,7 @@ function DeliveryDetailScreen() {
     if (metaRes.ok) {
       setMetadata(metaRes.data);
     }
-  }, [
-    token,
-    deliveryId,
-    referenceDate,
-    logout,
-    router,
-    currentPathWithSearch,
-    rawRefDate,
-  ]);
+  }, [token, deliveryId, referenceDate, logout, router, currentPathWithSearch, backHref]);
 
   useEffect(() => {
     if (isHydrated && user && token) {

@@ -4,7 +4,7 @@ import React, { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Calendar, Check, FlaskConical, Search, Users, X } from "lucide-react";
 import { useAuth } from "@/lib/auth-context";
-import { CUTOFF_REFERENCE_DATE, formatDatePtBr } from "@/lib/labels";
+import { formatDatePtBr } from "@/lib/labels";
 import type { DemoUserItem } from "@/lib/types";
 import {
   parseWorkspaceUrlState,
@@ -47,35 +47,6 @@ export function DemoCapsule() {
 
   const analystDemos = demoUsers.filter((item) => item.role === "analyst");
 
-  const syncRefDateInCurrentUrl = (nextRefParam: string | null) => {
-    if (typeof window === "undefined") {
-      return;
-    }
-    const currentParams = new URLSearchParams(window.location.search);
-    if (!nextRefParam || nextRefParam === "cutoff" || nextRefParam === CUTOFF_REFERENCE_DATE) {
-      currentParams.delete("ref_date");
-    } else {
-      currentParams.set("ref_date", nextRefParam);
-    }
-    const qs = currentParams.toString();
-    const nextUrl = qs
-      ? `${window.location.pathname}?${qs}`
-      : window.location.pathname;
-    router.replace(nextUrl, { scroll: false });
-  };
-
-  const handlePresetClick = (mode: "cutoff" | "today") => {
-    setReferencePreset(mode);
-    syncRefDateInCurrentUrl(mode === "today" ? "today" : null);
-  };
-
-  const handleCustomDateChange = (isoDate: string) => {
-    setCustomReferenceDate(isoDate);
-    syncRefDateInCurrentUrl(
-      isoDate === CUTOFF_REFERENCE_DATE ? null : isoDate
-    );
-  };
-
   const handleSwitch = async (target: DemoUserItem) => {
     if (target.email === user.email) {
       setOpen(false);
@@ -101,7 +72,6 @@ export function DemoCapsule() {
           res.user.client_id !== previousUser.client_id
         ) {
           sanitized.deliveryId = null;
-          sanitized.notice = null;
         }
         router.replace(serializeWorkspaceUrl(sanitized), { scroll: false });
       } else {
@@ -139,7 +109,7 @@ export function DemoCapsule() {
             <div className="mt-1.5 grid grid-cols-2 gap-1.5">
               <button
                 type="button"
-                onClick={() => handlePresetClick("cutoff")}
+                onClick={() => setReferencePreset("cutoff")}
                 className={`pressable rounded-[6px] px-2.5 py-1.5 text-xs font-medium tabular-nums ${
                   referenceMode === "cutoff"
                     ? "bg-[#1649FF] text-white"
@@ -150,7 +120,7 @@ export function DemoCapsule() {
               </button>
               <button
                 type="button"
-                onClick={() => handlePresetClick("today")}
+                onClick={() => setReferencePreset("today")}
                 className={`pressable rounded-[6px] px-2.5 py-1.5 text-xs font-medium ${
                   referenceMode === "today"
                     ? "bg-[#1649FF] text-white"
@@ -164,7 +134,7 @@ export function DemoCapsule() {
               type="date"
               aria-label="Data personalizada de referência"
               value={referenceDate}
-              onChange={(e) => handleCustomDateChange(e.target.value)}
+              onChange={(e) => setCustomReferenceDate(e.target.value)}
               className="mt-1.5 h-8 w-full rounded-[6px] border border-[#24262D] bg-[#17181C] px-2.5 text-xs text-zinc-200 tabular-nums focus:border-[#1649FF] focus:outline-none"
             />
           </div>

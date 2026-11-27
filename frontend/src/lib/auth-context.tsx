@@ -34,7 +34,6 @@ interface AuthContextValue {
   logout: () => void;
   setReferencePreset: (mode: "cutoff" | "today") => void;
   setCustomReferenceDate: (isoDate: string) => void;
-  applyReferenceParam: (refParam: string | null) => void;
 }
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
@@ -235,26 +234,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
-  const applyReferenceParam = useCallback(
-    (refParam: string | null) => {
-      if (!refParam) {
-        return;
-      }
-      if (refParam === "today") {
-        setReferencePreset("today");
-        return;
-      }
-      if (refParam === "cutoff" || refParam === CUTOFF_REFERENCE_DATE) {
-        setReferencePreset("cutoff");
-        return;
-      }
-      if (isValidIsoDate(refParam)) {
-        setCustomReferenceDate(refParam);
-      }
-    },
-    [setReferencePreset, setCustomReferenceDate]
-  );
-
   const contextValue = useMemo<AuthContextValue>(
     () => ({
       token,
@@ -268,7 +247,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       logout: clearSession,
       setReferencePreset,
       setCustomReferenceDate,
-      applyReferenceParam,
     }),
     [
       token,
@@ -282,7 +260,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       clearSession,
       setReferencePreset,
       setCustomReferenceDate,
-      applyReferenceParam,
     ]
   );
 

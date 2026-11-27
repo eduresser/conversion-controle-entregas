@@ -17,7 +17,6 @@ interface DeliveryDrawerProps {
   role: UserRole;
   token: string;
   referenceDate: string;
-  refDateParam?: string | null;
   returnHref?: string;
   metadata: MetadataResponse | null;
   onClose: () => void;
@@ -32,7 +31,6 @@ export function DeliveryDrawer({
   role,
   token,
   referenceDate,
-  refDateParam = null,
   returnHref = "/",
   metadata,
   onClose,
@@ -151,19 +149,11 @@ export function DeliveryDrawer({
 
           <div className="flex items-center gap-2">
             <Link
-              href={(() => {
-                const qp = new URLSearchParams();
-                if (returnHref && returnHref !== "/") {
-                  qp.set("from", returnHref);
-                }
-                if (refDateParam) {
-                  qp.set("ref_date", refDateParam);
-                }
-                const qs = qp.toString();
-                return qs
-                  ? `/deliveries/${deliveryId}?${qs}`
-                  : `/deliveries/${deliveryId}`;
-              })()}
+              href={
+                returnHref && returnHref !== "/"
+                  ? `/deliveries/${deliveryId}?from=${encodeURIComponent(returnHref)}`
+                  : `/deliveries/${deliveryId}`
+              }
               className="inline-flex items-center gap-1 rounded-[6px] px-2.5 py-1 text-xs font-medium text-[#687082] hover:bg-[#F6F8F9] hover:text-[#23292E]"
             >
               <span>Página completa</span>

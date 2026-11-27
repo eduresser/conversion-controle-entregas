@@ -15,7 +15,6 @@ import {
 import { useAuth } from "@/lib/auth-context";
 import { getInitials } from "@/lib/labels";
 import type { WorkspaceView } from "@/lib/types";
-import { formatRefDateForUrl } from "@/lib/url-state";
 import { ConversionLogo } from "./ConversionLogo";
 import { DemoCapsule } from "./DemoCapsule";
 
@@ -37,7 +36,7 @@ export function AppShell({
   children,
 }: AppShellProps) {
   const router = useRouter();
-  const { user, logout, referenceMode, referenceDate } = useAuth();
+  const { user, logout } = useAuth();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   if (!user) {
@@ -76,16 +75,7 @@ export function AppShell({
       onSelectView(view);
       return;
     }
-    const params = new URLSearchParams();
-    if (view !== "deliveries") {
-      params.set("view", view);
-    }
-    const refParam = formatRefDateForUrl(referenceMode, referenceDate);
-    if (refParam) {
-      params.set("ref_date", refParam);
-    }
-    const qs = params.toString();
-    router.push(qs ? `/?${qs}` : "/");
+    router.push(view === "deliveries" ? "/" : `/?view=${view}`);
   };
 
   const handleLogout = () => {

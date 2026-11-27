@@ -1,4 +1,4 @@
-import { CUTOFF_REFERENCE_DATE, QUALITY_FLAG_METADATA } from "./labels";
+import { QUALITY_FLAG_METADATA } from "./labels";
 import type {
   DeliveriesLayoutMode,
   DeliverySortBy,
@@ -6,7 +6,6 @@ import type {
   DeliveryType,
   InboxSectionKey,
   QuickFilterKey,
-  ReferenceMode,
   SortDirection,
   UserProfile,
   WorkspaceView,
@@ -47,14 +46,14 @@ export interface WorkspaceUrlState {
   inboxSection: InboxSectionKey | null;
   deliveryId: number | null;
   fromView: "insights" | "inbox" | null;
-  refDateParam: string | null;
-  notice: "restricted_delivery" | null;
 }
 
 interface SearchParamsLike {
   get(name: string): string | null;
   toString(): string;
 }
+
+const FLASH_NOTICE_STORAGE_KEY = "conversion_flash_notice";
 
 const VALID_TYPES = new Set<DeliveryType>(["report", "analysis", "content"]);
 
@@ -110,12 +109,7 @@ const CLIENT_INBOX_SECTIONS = new Set<InboxSectionKey>([
 
 const POSITIVE_INT_RE = /^[1-9]\d*$/;
 const YEAR_MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
-const ISO_DATE_RE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
 const SAFE_FLAG_RE = /^[a-z0-9_]{2,64}$/;
-
-export function isValidIsoDateParam(value: string | null | undefined): value is string {
-  return Boolean(value && ISO_DATE_RE.test(value.trim()));
-}
 
 function parsePositiveIntString(raw: string | null): string {
   if (!raw) return "";
@@ -126,35 +120,6 @@ function parsePositiveIntString(raw: string | null): string {
 function parsePositiveIntNumber(raw: string | null): number | null {
   const clean = parsePositiveIntString(raw);
   return clean ? Number(clean) : null;
-}
-
-export function parseRefDateParam(raw: string | null): string | null {
-  if (!raw) return null;
-  const trimmed = raw.trim();
-  if (trimmed === "today" || trimmed === "cutoff") {
-    return trimmed;
-  }
-  if (ISO_DATE_RE.test(trimmed)) {
-    return trimmed;
-  }
-  return null;
-}
-
-export function formatRefDateForUrl(
-  referenceMode: ReferenceMode,
-  referenceDate: string
-): string | null {
-  if (referenceMode === "today") {
-    return "today";
-  }
-  if (
-    referenceMode === "cutoff" ||
-    referenceDate === CUTOFF_REFERENCE_DATE ||
-    !ISO_DATE_RE.test(referenceDate)
-  ) {
-    return null;
-  }
-  return referenceDate;
 }
 
 export function resolveAssigneeFilterId(
@@ -245,12 +210,6 @@ export function parseWorkspaceUrlState(
   const fromView: "insights" | "inbox" | null =
     rawFrom === "insights" || rawFrom === "inbox" ? rawFrom : null;
 
-  const refDateParam = parseRefDateParam(searchParams.get("ref_date"));
-
-  const rawNotice = searchParams.get("notice");
-  const notice: "restricted_delivery" | null =
-    rawNotice === "restricted_delivery" ? "restricted_delivery" : null;
-
   if (user) {
     if (user.role === "client") {
       clientId = "";
@@ -298,8 +257,6 @@ export function parseWorkspaceUrlState(
     inboxSection: view === "inbox" ? inboxSection : null,
     deliveryId,
     fromView: view === "deliveries" ? fromView : null,
-    refDateParam,
-    notice,
   };
 }
 
@@ -369,18 +326,6 @@ export function serializeWorkspaceUrl(state: WorkspaceUrlState): string {
 
   if (state.deliveryId && state.deliveryId > 0) {
     params.set("delivery", String(state.deliveryId));
-  }
-
-  if (
-    state.refDateParam &&
-    state.refDateParam !== "cutoff" &&
-    state.refDateParam !== CUTOFF_REFERENCE_DATE
-  ) {
-    params.set("ref_date", state.refDateParam);
-  }
-
-  if (state.notice) {
-    params.set("notice", state.notice);
   }
 
   const qs = params.toString();
@@ -457,13 +402,36 @@ export function sanitizeInternalPath(
         nextParams.set("from", cleanFrom);
       }
     }
-    const refDate = parseRefDateParam(parsedUrl.searchParams.get("ref_date"));
-    if (refDate && refDate !== "cutoff" && refDate !== CUTOFF_REFERENCE_DATE) {
-      nextParams.set("ref_date", refDate);
-    }
     const qs = nextParams.toString();
     return qs ? `${parsedUrl.pathname}?${qs}` : parsedUrl.pathname;
   }
 
   return "/";
+}
+
+export function setRedirectNotice(message: string): void {
+  if (typeof window === "undefined") {
+    return;
+  }
+  try {
+    window.sessionStorage.setItem(FLASH_NOTICE_STORAGE_KEY, message);
+  } catch {
+    void 0;
+  }
+}
+
+export function consumeRedirectNotice(): string | null {
+  if (typeof window === "undefined") {
+    return null;
+  }
+  try {
+    const msg = window.sessionStorage.getItem(FLASH_NOTICE_STORAGE_KEY);
+    if (msg) {
+      window.sessionStorage.removeItem(FLASH_NOTICE_STORAGE_KEY);
+      return msg;
+    }
+  } catch {
+    void 0;
+  }
+  return null;
 }

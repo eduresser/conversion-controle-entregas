@@ -47,6 +47,7 @@ from app.schemas.delivery import (
     ImportBatchSummary,
     MetadataResponse,
     MonthlyTrendItem,
+    PaginatedClientSummariesResponse,
     PaginatedDeliveriesResponse,
     ResubmitPlanningRequest,
     SquadBreakdownItem,
@@ -404,9 +405,41 @@ def _clean_quality_flag(quality_flag: str | None) -> str | None:
     return cleaned
 
 
-def get_dashboard_summary(
-    db: Session,
+_FACT_FILTER_CLAUSE = """
+    NOT :block_client_quality_flag
+    AND (CAST(:client_id AS INTEGER) IS NULL OR f.client_key = CAST(:client_id AS INTEGER))
+    AND (NOT :unassigned_squad_only OR f.squad_key IS NULL)
+    AND (CAST(:squad_id AS INTEGER) IS NULL OR f.squad_key = CAST(:squad_id AS INTEGER))
+    AND (CAST(:assignee_id AS INTEGER) IS NULL OR f.assignee_key = CAST(:assignee_id AS INTEGER))
+    AND (CAST(:delivery_type AS VARCHAR) IS NULL OR f.delivery_type_key = CAST(:delivery_type AS VARCHAR))
+    AND (CAST(:status AS VARCHAR) IS NULL OR f.status_key = CAST(:status AS VARCHAR))
+    AND (
+        CAST(:month_start AS DATE) IS NULL
+        OR (f.requested_date_key >= CAST(:month_start AS DATE) AND f.requested_date_key < CAST(:month_end AS DATE))
+    )
+    AND (
+        CAST(:quality_flag AS VARCHAR) IS NULL
+        OR (
+            jsonb_typeof(f.quality_flags) = 'array'
+            AND f.quality_flags @> jsonb_build_array(CAST(:quality_flag AS TEXT))
+        )
+    )
+    AND (
+        CAST(:search_like AS VARCHAR) IS NULL
+        OR f.title ILIKE CAST(:search_like AS VARCHAR)
+        OR dc.client_name ILIKE CAST(:search_like AS VARCHAR)
+        OR COALESCE(f.raw_subtype, '') ILIKE CAST(:search_like AS VARCHAR)
+        OR (
+            CAST(:numeric_search AS INTEGER) IS NOT NULL
+            AND (f.legacy_id = CAST(:numeric_search AS INTEGER) OR f.delivery_id = CAST(:numeric_search AS INTEGER))
+        )
+    )
+"""
+
+
+def _build_fact_filter_context(
     current_user: User,
+    *,
     reference_date: date | None = None,
     client_id: int | None = None,
     squad_id: int | None = None,
@@ -417,7 +450,7 @@ def get_dashboard_summary(
     requested_month: str | None = None,
     quality_flag: str | None = None,
     search: str | None = None,
-) -> DashboardSummaryResponse:
+) -> tuple[date, bool, int | None, dict[str, Any]]:
     resolved_ref = reference_date or date.today()
     is_analyst = current_user.role == UserRole.ANALYST.value
     scoped_client_id = _resolve_scoped_client_id(current_user, client_id)
@@ -438,7 +471,7 @@ def get_dashboard_summary(
         else None
     )
 
-    params = {
+    params: dict[str, Any] = {
         "ref_date": resolved_ref,
         "client_id": scoped_client_id,
         "squad_id": effective_squad_id,
@@ -453,37 +486,170 @@ def get_dashboard_summary(
         "search_like": search_like,
         "numeric_search": numeric_search,
     }
+    return resolved_ref, is_analyst, scoped_client_id, params
 
-    fact_filter_clause = """
-        NOT :block_client_quality_flag
-        AND (CAST(:client_id AS INTEGER) IS NULL OR f.client_key = CAST(:client_id AS INTEGER))
-        AND (NOT :unassigned_squad_only OR f.squad_key IS NULL)
-        AND (CAST(:squad_id AS INTEGER) IS NULL OR f.squad_key = CAST(:squad_id AS INTEGER))
-        AND (CAST(:assignee_id AS INTEGER) IS NULL OR f.assignee_key = CAST(:assignee_id AS INTEGER))
-        AND (CAST(:delivery_type AS VARCHAR) IS NULL OR f.delivery_type_key = CAST(:delivery_type AS VARCHAR))
-        AND (CAST(:status AS VARCHAR) IS NULL OR f.status_key = CAST(:status AS VARCHAR))
-        AND (
-            CAST(:month_start AS DATE) IS NULL
-            OR (f.requested_date_key >= CAST(:month_start AS DATE) AND f.requested_date_key < CAST(:month_end AS DATE))
+
+def _query_client_summaries(
+    db: Session,
+    params: dict[str, Any],
+    *,
+    limit: int,
+    offset: int = 0,
+) -> list[ClientSummaryItem]:
+    query_params = {**params, "row_limit": limit, "row_offset": offset}
+    client_rows = db.execute(
+        text(
+            f"""
+            SELECT
+                dc.client_key AS client_id,
+                dc.client_name,
+                COUNT(f.delivery_id) AS total_deliveries,
+                COUNT(f.delivery_id) FILTER (WHERE NOT ds.is_terminal) AS open_deliveries,
+                COUNT(f.delivery_id) FILTER (
+                    WHERE NOT ds.is_terminal
+                      AND f.due_date_key IS NOT NULL
+                      AND f.due_date_key < :ref_date
+                ) AS currently_overdue,
+                COUNT(f.delivery_id) FILTER (
+                    WHERE f.status_key IN ('pending_planning', 'pending_approval')
+                ) AS awaiting_client_action,
+                ROUND(
+                    100.0 * COUNT(f.delivery_id) FILTER (
+                        WHERE f.status_key = 'approved'
+                          AND f.due_date_key IS NOT NULL
+                          AND f.delivered_date_key IS NOT NULL
+                          AND f.delivered_date_key <= f.due_date_key
+                    ) / NULLIF(
+                        COUNT(f.delivery_id) FILTER (
+                            WHERE f.status_key = 'approved'
+                              AND f.due_date_key IS NOT NULL
+                              AND f.delivered_date_key IS NOT NULL
+                        ),
+                        0
+                    ),
+                    1
+                ) AS on_time_rate_pct
+            FROM dim_client dc
+            JOIN fact_deliveries f ON f.client_key = dc.client_key
+            JOIN dim_status ds ON ds.status_key = f.status_key
+            WHERE {_FACT_FILTER_CLAUSE}
+            GROUP BY dc.client_key, dc.client_name
+            ORDER BY currently_overdue DESC, open_deliveries DESC, total_deliveries DESC, dc.client_name ASC, dc.client_key ASC
+            LIMIT :row_limit OFFSET :row_offset
+            """
+        ),
+        query_params,
+    ).mappings().all()
+
+    return [
+        ClientSummaryItem(
+            client_id=int(row["client_id"]),
+            client_name=str(row["client_name"]),
+            total_deliveries=int(row["total_deliveries"]),
+            open_deliveries=int(row["open_deliveries"]),
+            currently_overdue=int(row["currently_overdue"]),
+            awaiting_client_action=int(row["awaiting_client_action"]),
+            on_time_rate_pct=(
+                float(row["on_time_rate_pct"]) if row["on_time_rate_pct"] is not None else None
+            ),
         )
-        AND (
-            CAST(:quality_flag AS VARCHAR) IS NULL
-            OR (
-                jsonb_typeof(f.quality_flags) = 'array'
-                AND f.quality_flags @> jsonb_build_array(CAST(:quality_flag AS TEXT))
-            )
-        )
-        AND (
-            CAST(:search_like AS VARCHAR) IS NULL
-            OR f.title ILIKE CAST(:search_like AS VARCHAR)
-            OR dc.client_name ILIKE CAST(:search_like AS VARCHAR)
-            OR COALESCE(f.raw_subtype, '') ILIKE CAST(:search_like AS VARCHAR)
-            OR (
-                CAST(:numeric_search AS INTEGER) IS NOT NULL
-                AND (f.legacy_id = CAST(:numeric_search AS INTEGER) OR f.delivery_id = CAST(:numeric_search AS INTEGER))
-            )
-        )
-    """
+        for row in client_rows
+    ]
+
+
+def list_dashboard_clients(
+    db: Session,
+    current_user: User,
+    *,
+    page: int = 1,
+    page_size: int = 10,
+    reference_date: date | None = None,
+    client_id: int | None = None,
+    squad_id: int | None = None,
+    unassigned_squad_only: bool = False,
+    assignee_id: int | None = None,
+    delivery_type: str | None = None,
+    status: str | None = None,
+    requested_month: str | None = None,
+    quality_flag: str | None = None,
+    search: str | None = None,
+) -> PaginatedClientSummariesResponse:
+    _ensure_analyst_role(current_user, action="list_dashboard_clients")
+    resolved_ref, _, _, params = _build_fact_filter_context(
+        current_user,
+        reference_date=reference_date,
+        client_id=client_id,
+        squad_id=squad_id,
+        unassigned_squad_only=unassigned_squad_only,
+        assignee_id=assignee_id,
+        delivery_type=delivery_type,
+        status=status,
+        requested_month=requested_month,
+        quality_flag=quality_flag,
+        search=search,
+    )
+
+    total = int(
+        db.execute(
+            text(
+                f"""
+                SELECT COUNT(DISTINCT dc.client_key) AS total_clients
+                FROM dim_client dc
+                JOIN fact_deliveries f ON f.client_key = dc.client_key
+                JOIN dim_status ds ON ds.status_key = f.status_key
+                WHERE {_FACT_FILTER_CLAUSE}
+                """
+            ),
+            params,
+        ).scalar()
+        or 0
+    )
+    total_pages = max(1, math.ceil(total / page_size)) if total > 0 else 0
+    items = _query_client_summaries(
+        db,
+        params,
+        limit=page_size,
+        offset=(page - 1) * page_size,
+    )
+
+    return PaginatedClientSummariesResponse(
+        page=page,
+        page_size=page_size,
+        total=total,
+        total_pages=total_pages,
+        reference_date=resolved_ref,
+        items=items,
+    )
+
+
+def get_dashboard_summary(
+    db: Session,
+    current_user: User,
+    reference_date: date | None = None,
+    client_id: int | None = None,
+    squad_id: int | None = None,
+    unassigned_squad_only: bool = False,
+    assignee_id: int | None = None,
+    delivery_type: str | None = None,
+    status: str | None = None,
+    requested_month: str | None = None,
+    quality_flag: str | None = None,
+    search: str | None = None,
+) -> DashboardSummaryResponse:
+    resolved_ref, is_analyst, scoped_client_id, params = _build_fact_filter_context(
+        current_user,
+        reference_date=reference_date,
+        client_id=client_id,
+        squad_id=squad_id,
+        unassigned_squad_only=unassigned_squad_only,
+        assignee_id=assignee_id,
+        delivery_type=delivery_type,
+        status=status,
+        requested_month=requested_month,
+        quality_flag=quality_flag,
+        search=search,
+    )
+    fact_filter_clause = _FACT_FILTER_CLAUSE
 
     kpi_row = db.execute(
         text(
@@ -662,64 +828,7 @@ def get_dashboard_summary(
     import_batch_payload: ImportBatchSummary | None = None
 
     if is_analyst:
-        client_rows = db.execute(
-            text(
-                f"""
-                SELECT
-                    dc.client_key AS client_id,
-                    dc.client_name,
-                    COUNT(f.delivery_id) AS total_deliveries,
-                    COUNT(f.delivery_id) FILTER (WHERE NOT ds.is_terminal) AS open_deliveries,
-                    COUNT(f.delivery_id) FILTER (
-                        WHERE NOT ds.is_terminal
-                          AND f.due_date_key IS NOT NULL
-                          AND f.due_date_key < :ref_date
-                    ) AS currently_overdue,
-                    COUNT(f.delivery_id) FILTER (
-                        WHERE f.status_key IN ('pending_planning', 'pending_approval')
-                    ) AS awaiting_client_action,
-                    ROUND(
-                        100.0 * COUNT(f.delivery_id) FILTER (
-                            WHERE f.status_key = 'approved'
-                              AND f.due_date_key IS NOT NULL
-                              AND f.delivered_date_key IS NOT NULL
-                              AND f.delivered_date_key <= f.due_date_key
-                        ) / NULLIF(
-                            COUNT(f.delivery_id) FILTER (
-                                WHERE f.status_key = 'approved'
-                                  AND f.due_date_key IS NOT NULL
-                                  AND f.delivered_date_key IS NOT NULL
-                            ),
-                            0
-                        ),
-                        1
-                    ) AS on_time_rate_pct
-                FROM dim_client dc
-                JOIN fact_deliveries f ON f.client_key = dc.client_key
-                JOIN dim_status ds ON ds.status_key = f.status_key
-                WHERE {fact_filter_clause}
-                GROUP BY dc.client_key, dc.client_name
-                ORDER BY currently_overdue DESC, open_deliveries DESC, total_deliveries DESC, dc.client_name ASC
-                LIMIT 12
-                """
-            ),
-            params,
-        ).mappings().all()
-
-        top_clients_payload = [
-            ClientSummaryItem(
-                client_id=int(row["client_id"]),
-                client_name=str(row["client_name"]),
-                total_deliveries=int(row["total_deliveries"]),
-                open_deliveries=int(row["open_deliveries"]),
-                currently_overdue=int(row["currently_overdue"]),
-                awaiting_client_action=int(row["awaiting_client_action"]),
-                on_time_rate_pct=(
-                    float(row["on_time_rate_pct"]) if row["on_time_rate_pct"] is not None else None
-                ),
-            )
-            for row in client_rows
-        ]
+        top_clients_payload = _query_client_summaries(db, params, limit=12)
 
         latest_batch = db.scalar(
             select(ImportBatch).order_by(ImportBatch.imported_at.desc(), ImportBatch.id.desc()).limit(1)

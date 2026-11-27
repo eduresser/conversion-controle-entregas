@@ -129,6 +129,15 @@ class ClientSummaryItem(BaseModel):
     on_time_rate_pct: float | None = None
 
 
+class PaginatedClientSummariesResponse(BaseModel):
+    page: int
+    page_size: int
+    total: int
+    total_pages: int
+    reference_date: date
+    items: list[ClientSummaryItem]
+
+
 class ImportBatchSummary(BaseModel):
     id: int
     source_file: str

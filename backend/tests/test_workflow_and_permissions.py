@@ -1170,3 +1170,133 @@ def test_parameterized_drilldown_filters_month_quality_flag_and_client_isolation
         params={"quality_flag": "invalid-flag!"},
     )
     assert invalid_flag.status_code == 400
+
+
+def test_dashboard_clients_lazy_load_batches_and_per_stage_kanban_isolation(
+    api_client: TestClient,
+    db_session: Session,
+) -> None:
+    actors = _seed_operational_actors(db_session)
+    squad_azul: Squad = actors["squad_azul"]  # type: ignore[assignment]
+    ana: Assignee = actors["ana"]  # type: ignore[assignment]
+
+    extra_clients = [
+        Client(
+            name=f"Empresa Portfolio {idx:02d}",
+            slug=f"empresa-portfolio-{idx:02d}",
+            contract_due_day=5,
+        )
+        for idx in range(1, 15)
+    ]
+    db_session.add_all(extra_clients)
+    db_session.flush()
+
+    seeded_deliveries: list[Delivery] = []
+    for idx, extra_client in enumerate(extra_clients, start=1):
+        is_overdue_client = idx <= 3
+        seeded_deliveries.append(
+            Delivery(
+                legacy_id=2000 + idx,
+                client_id=extra_client.id,
+                squad_id=squad_azul.id,
+                assignee_id=ana.id,
+                delivery_type=DeliveryType.REPORT.value,
+                title=f"Entrega Portfolio {idx:02d}",
+                requested_date=date(2026, 10, 1),
+                due_date=date(2026, 10, 15) if is_overdue_client else date(2026, 10, 20),
+                delivered_date=None if is_overdue_client else date(2026, 10, 18),
+                status=(
+                    DeliveryStatus.IN_PRODUCTION.value
+                    if is_overdue_client
+                    else DeliveryStatus.APPROVED.value
+                ),
+                planning_approval_status=ApprovalStatus.NOT_APPLICABLE.value,
+                final_approval_status=(
+                    ApprovalStatus.PENDING.value
+                    if is_overdue_client
+                    else ApprovalStatus.APPROVED.value
+                ),
+                revision_count=0,
+                quality_flags=[],
+            )
+        )
+
+    cancelled_item = Delivery(
+        legacy_id=2999,
+        client_id=extra_clients[0].id,
+        squad_id=squad_azul.id,
+        assignee_id=ana.id,
+        delivery_type=DeliveryType.CONTENT.value,
+        title="Pauta cancelada independente de aprovadas",
+        requested_date=date(2026, 10, 5),
+        due_date=date(2026, 10, 25),
+        status=DeliveryStatus.CANCELLED.value,
+        planning_approval_status=ApprovalStatus.PENDING.value,
+        final_approval_status=ApprovalStatus.PENDING.value,
+        revision_count=0,
+        quality_flags=[],
+    )
+    seeded_deliveries.append(cancelled_item)
+    db_session.add_all(seeded_deliveries)
+    db_session.commit()
+
+    analyst_headers = _login_headers(api_client, "analista@conversion.com.br")
+    client_headers = _login_headers(api_client, "cliente.vertice@conversion.com.br")
+
+    forbidden_clients = api_client.get(
+        "/api/dashboard/clients",
+        headers=client_headers,
+        params={"page": 1, "page_size": 10, "reference_date": "2026-10-31"},
+    )
+    assert forbidden_clients.status_code == 403
+
+    page_1 = api_client.get(
+        "/api/dashboard/clients",
+        headers=analyst_headers,
+        params={"page": 1, "page_size": 10, "reference_date": "2026-10-31"},
+    )
+    assert page_1.status_code == 200, page_1.text
+    p1_data = page_1.json()
+    assert p1_data["total"] == 14
+    assert p1_data["total_pages"] == 2
+    assert len(p1_data["items"]) == 10
+    assert [c["currently_overdue"] for c in p1_data["items"][:3]] == [1, 1, 1]
+    assert all(c["currently_overdue"] == 0 for c in p1_data["items"][3:])
+
+    page_2 = api_client.get(
+        "/api/dashboard/clients",
+        headers=analyst_headers,
+        params={"page": 2, "page_size": 10, "reference_date": "2026-10-31"},
+    )
+    assert page_2.status_code == 200
+    p2_data = page_2.json()
+    assert len(p2_data["items"]) == 4
+    p1_ids = {c["client_id"] for c in p1_data["items"]}
+    p2_ids = {c["client_id"] for c in p2_data["items"]}
+    assert p1_ids.isdisjoint(p2_ids)
+    assert len(p1_ids | p2_ids) == 14
+
+    approved_b1 = api_client.get(
+        "/api/deliveries",
+        headers=analyst_headers,
+        params={"status": "approved", "page": 1, "page_size": 5, "reference_date": "2026-10-31"},
+    ).json()
+    approved_b2 = api_client.get(
+        "/api/deliveries",
+        headers=analyst_headers,
+        params={"status": "approved", "page": 2, "page_size": 5, "reference_date": "2026-10-31"},
+    ).json()
+    cancelled_col = api_client.get(
+        "/api/deliveries",
+        headers=analyst_headers,
+        params={"status": "cancelled", "page": 1, "page_size": 5, "reference_date": "2026-10-31"},
+    ).json()
+
+    assert approved_b1["total"] == 11
+    assert len(approved_b1["items"]) == 5
+    assert len(approved_b2["items"]) == 5
+    assert {i["id"] for i in approved_b1["items"]}.isdisjoint(
+        {i["id"] for i in approved_b2["items"]}
+    )
+    assert cancelled_col["total"] == 1
+    assert cancelled_col["items"][0]["id"] == cancelled_item.id

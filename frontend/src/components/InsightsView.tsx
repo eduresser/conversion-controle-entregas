@@ -1,27 +1,38 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowUpRight, Database, Loader2, RotateCcw, X } from "lucide-react";
+import { ArrowUpRight, Database, Loader2, RotateCcw } from "lucide-react";
 import { api } from "@/lib/api";
 import {
-  DELIVERY_TYPE_LABELS,
   QUALITY_FLAG_METADATA,
   STATUS_DOT_CLASSES,
-  STATUS_LABELS,
   formatYearMonthPtBr,
 } from "@/lib/labels";
 import { mergeUniqueById, planWindowReload } from "@/lib/lazy-list";
 import type {
   ClientSummaryItem,
+  DashboardClientSortBy,
   DashboardSummaryQuery,
   DashboardSummaryResponse,
   DeliverySortBy,
   MetadataResponse,
   SortDirection,
+  SquadBreakdownItem,
   UserRole,
 } from "@/lib/types";
 import { useInfiniteScroll } from "@/lib/use-infinite-scroll";
-import type { FilterValues } from "@/lib/url-state";
+import { splitCsvTokens, type FilterValues } from "@/lib/url-state";
+import {
+  ActiveFilterPills,
+  ScopeFilterPopoverButton,
+  buildActiveFilterPills,
+} from "./ScopeFilterControls";
+import {
+  MultiSelectFilterBody,
+  NumberFilterBody,
+  TableColumnHeader,
+  type SelectFilterOption,
+} from "./TableColumnPopover";
 
 const CLIENTS_BATCH_SIZE = 10;
 
@@ -33,6 +44,7 @@ export interface InsightJumpTarget {
 
 interface InsightsViewProps {
   role: UserRole;
+  currentAssigneeId?: number | null;
   token: string;
   scopeQuery: DashboardSummaryQuery;
   refreshTick: number;
@@ -45,9 +57,52 @@ interface InsightsViewProps {
   onJumpToDeliveries: (target: InsightJumpTarget) => void;
 }
 
+interface ClientsTableFilterState {
+  sortBy: DashboardClientSortBy;
+  sortDir: SortDirection;
+  clientCsv: string;
+  openMin: string;
+  openMax: string;
+  overdueMin: string;
+  overdueMax: string;
+  awaitingMin: string;
+  awaitingMax: string;
+  ontimeMin: string;
+  ontimeMax: string;
+}
+
+const DEFAULT_CLIENTS_TABLE_FILTER: ClientsTableFilterState = {
+  sortBy: "default",
+  sortDir: "desc",
+  clientCsv: "",
+  openMin: "",
+  openMax: "",
+  overdueMin: "",
+  overdueMax: "",
+  awaitingMin: "",
+  awaitingMax: "",
+  ontimeMin: "",
+  ontimeMax: "",
+};
+
+function hasActiveClientsTableFilter(f: ClientsTableFilterState): boolean {
+  return Boolean(
+    f.clientCsv ||
+      f.openMin ||
+      f.openMax ||
+      f.overdueMin ||
+      f.overdueMax ||
+      f.awaitingMin ||
+      f.awaitingMax ||
+      f.ontimeMin ||
+      f.ontimeMax
+  );
+}
+
 interface LazyClientsCardProps {
   token: string;
   scopeQuery: DashboardSummaryQuery;
+  metadata: MetadataResponse | null;
   refreshTick: number;
   fallbackItems: ClientSummaryItem[];
   onJumpToDeliveries: (target: InsightJumpTarget) => void;
@@ -56,11 +111,15 @@ interface LazyClientsCardProps {
 function LazyClientsCard({
   token,
   scopeQuery,
+  metadata,
   refreshTick,
   fallbackItems,
   onJumpToDeliveries,
 }: LazyClientsCardProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const [tableFilter, setTableFilter] = useState<ClientsTableFilterState>(
+    DEFAULT_CLIENTS_TABLE_FILTER
+  );
   const [items, setItems] = useState<ClientSummaryItem[]>(fallbackItems);
   const [total, setTotal] = useState<number>(fallbackItems.length);
   const [nextPage, setNextPage] = useState<number>(1);
@@ -78,24 +137,54 @@ function LazyClientsCard({
   const prevSignatureRef = useRef<string | null>(null);
   const prevRefreshTickRef = useRef<number>(refreshTick);
 
-  const scopeSignature = useMemo(
-    () => JSON.stringify(scopeQuery),
-    [scopeQuery]
+  const effectiveClientsQuery = useMemo(
+    () => ({
+      ...scopeQuery,
+      table_client_ids: tableFilter.clientCsv || undefined,
+      open_min: tableFilter.openMin ? Number(tableFilter.openMin) : undefined,
+      open_max: tableFilter.openMax ? Number(tableFilter.openMax) : undefined,
+      overdue_min: tableFilter.overdueMin
+        ? Number(tableFilter.overdueMin)
+        : undefined,
+      overdue_max: tableFilter.overdueMax
+        ? Number(tableFilter.overdueMax)
+        : undefined,
+      awaiting_min: tableFilter.awaitingMin
+        ? Number(tableFilter.awaitingMin)
+        : undefined,
+      awaiting_max: tableFilter.awaitingMax
+        ? Number(tableFilter.awaitingMax)
+        : undefined,
+      ontime_min: tableFilter.ontimeMin
+        ? Number(tableFilter.ontimeMin)
+        : undefined,
+      ontime_max: tableFilter.ontimeMax
+        ? Number(tableFilter.ontimeMax)
+        : undefined,
+      sort_by: tableFilter.sortBy,
+      sort_dir: tableFilter.sortDir,
+    }),
+    [scopeQuery, tableFilter]
+  );
+
+  const querySignature = useMemo(
+    () => JSON.stringify(effectiveClientsQuery),
+    [effectiveClientsQuery]
   );
 
   useEffect(() => {
-    const isScopeChange = prevSignatureRef.current !== scopeSignature;
+    const isQueryChange = prevSignatureRef.current !== querySignature;
     const isSilentRefresh =
-      !isScopeChange && prevRefreshTickRef.current !== refreshTick;
+      !isQueryChange && prevRefreshTickRef.current !== refreshTick;
 
-    prevSignatureRef.current = scopeSignature;
+    prevSignatureRef.current = querySignature;
     prevRefreshTickRef.current = refreshTick;
 
     const cycleId = cycleRef.current + 1;
     cycleRef.current = cycleId;
     loadingMoreGuardRef.current = false;
 
-    if (isScopeChange) {
+    if (isQueryChange) {
       setLoadingInitial(true);
       setLoadingMore(false);
       if (scrollRef.current) {
@@ -104,7 +193,7 @@ function LazyClientsCard({
 
       void api
         .listDashboardClients(token, {
-          ...scopeQuery,
+          ...effectiveClientsQuery,
           page: 1,
           page_size: CLIENTS_BATCH_SIZE,
         })
@@ -132,7 +221,7 @@ function LazyClientsCard({
       void Promise.all(
         reloadSpecs.map((spec) =>
           api.listDashboardClients(token, {
-            ...scopeQuery,
+            ...effectiveClientsQuery,
             page: spec.page,
             page_size: spec.pageSize,
           })
@@ -148,7 +237,11 @@ function LazyClientsCard({
             return;
           }
           latestTotal = res.data.total;
-          combined = mergeUniqueById(combined, res.data.items, (c) => c.client_id);
+          combined = mergeUniqueById(
+            combined,
+            res.data.items,
+            (c) => c.client_id
+          );
         }
         const pagesCovered = Math.max(
           1,
@@ -159,7 +252,7 @@ function LazyClientsCard({
         setNextPage(pagesCovered + 1);
       });
     }
-  }, [scopeSignature, refreshTick, scopeQuery, token]);
+  }, [querySignature, refreshTick, effectiveClientsQuery, token]);
 
   const loadMore = useCallback(async () => {
     if (
@@ -179,7 +272,7 @@ function LazyClientsCard({
     setLoadingMore(true);
 
     const res = await api.listDashboardClients(token, {
-      ...scopeQuery,
+      ...effectiveClientsQuery,
       page: pageToFetch,
       page_size: CLIENTS_BATCH_SIZE,
     });
@@ -199,7 +292,7 @@ function LazyClientsCard({
     );
     setTotal(res.data.total);
     setNextPage(pageToFetch + 1);
-  }, [loadingInitial, scopeQuery, token]);
+  }, [loadingInitial, effectiveClientsQuery, token]);
 
   const hasMore = items.length < total;
 
@@ -210,6 +303,40 @@ function LazyClientsCard({
     rootRef: scrollRef,
     rootMargin: "140px",
   });
+
+  const clientOptions = useMemo<SelectFilterOption[]>(
+    () =>
+      (metadata?.clients || []).map((c) => ({
+        value: String(c.id),
+        label: c.name,
+      })),
+    [metadata?.clients]
+  );
+
+  const patchFilter = useCallback(
+    (patch: Partial<ClientsTableFilterState>) => {
+      setTableFilter((prev) => ({ ...prev, ...patch }));
+    },
+    []
+  );
+
+  const bindSort =
+    (field: Exclude<DashboardClientSortBy, "default">) =>
+    (dir: SortDirection | null) => {
+      if (!dir) {
+        patchFilter({ sortBy: "default", sortDir: "desc" });
+        return;
+      }
+      patchFilter({ sortBy: field, sortDir: dir });
+    };
+
+  const sortFor = (
+    field: Exclude<DashboardClientSortBy, "default">
+  ): SortDirection | null =>
+    tableFilter.sortBy === field ? tableFilter.sortDir : null;
+
+  const isTableFiltered = hasActiveClientsTableFilter(tableFilter);
+  const selectedClientCount = splitCsvTokens(tableFilter.clientCsv).length;
 
   const stickyHeaderClass =
     "sticky top-0 z-10 bg-white pb-2 shadow-[inset_0_-1px_0_#E5E8EC]";
@@ -222,54 +349,298 @@ function LazyClientsCard({
             Clientes com maior atenção operacional
           </h2>
           <p className="text-xs text-[#687082]">
-            Ordenados por entregas vencidas em aberto e pendências de validação
+            Clique nos cabeçalhos para filtrar ou ordenar por indicador
           </p>
         </div>
-        {!loadingInitial && total > 0 && (
-          <span className="rounded-full bg-[#F6F8F9] px-2.5 py-0.5 text-[11px] font-medium text-[#687082] tabular-nums ring-1 ring-[#E5E8EC]">
-            {items.length} de {total} clientes
+        <div className="flex items-center gap-2">
+          {(isTableFiltered || tableFilter.sortBy !== "default") && (
+            <button
+              type="button"
+              onClick={() => setTableFilter(DEFAULT_CLIENTS_TABLE_FILTER)}
+              className="inline-flex items-center gap-1 rounded-[6px] px-2 py-0.5 text-[11px] font-medium text-[#1649FF] hover:bg-[#EEF2FF]"
+            >
+              <RotateCcw className="h-3 w-3" />
+              <span>Resetar tabela</span>
+            </button>
+          )}
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-[#F6F8F9] px-2.5 py-0.5 text-[11px] font-medium text-[#687082] tabular-nums ring-1 ring-[#E5E8EC]">
+            {loadingInitial && items.length > 0 && (
+              <Loader2 className="h-3 w-3 animate-spin text-[#1649FF]" />
+            )}
+            <span>
+              {items.length} de {total} clientes
+            </span>
           </span>
-        )}
+        </div>
       </div>
 
-      {loadingInitial && items.length === 0 ? (
-        <div className="mt-4 space-y-2">
-          {[1, 2, 3, 4, 5].map((r) => (
-            <div
-              key={r}
-              className="h-9 animate-pulse rounded-[6px] bg-[#F6F8F9]"
-            />
-          ))}
-        </div>
-      ) : items.length === 0 ? (
-        <p className="py-10 text-center text-xs text-[#8B93A4]">
-          Nenhum cliente com entregas para o recorte atual.
-        </p>
-      ) : (
-        <div
-          ref={scrollRef}
-          className="mt-4 max-h-[300px] overflow-x-auto overflow-y-auto pr-1"
-        >
-          <table className="min-w-full text-left text-xs">
-            <thead>
-              <tr className="text-[11px] font-medium text-[#687082]">
-                <th className={`font-medium ${stickyHeaderClass}`}>Cliente</th>
-                <th className={`text-right font-medium ${stickyHeaderClass}`}>
-                  Em aberto
-                </th>
-                <th className={`text-right font-medium ${stickyHeaderClass}`}>
-                  Em atraso
-                </th>
-                <th className={`text-right font-medium ${stickyHeaderClass}`}>
-                  Aguard. cliente
-                </th>
-                <th className={`text-right font-medium ${stickyHeaderClass}`}>
-                  % no prazo
-                </th>
+      <div
+        ref={scrollRef}
+        className="mt-4 max-h-[300px] overflow-x-auto overflow-y-auto pr-1"
+      >
+        <table className="min-w-full text-left text-xs">
+          <thead>
+            <tr className="text-[11px] font-medium text-[#687082]">
+              <th className={`font-medium ${stickyHeaderClass}`}>
+                <TableColumnHeader
+                  label="Cliente"
+                  kind="category"
+                  width={276}
+                  sortDirection={sortFor("client_name")}
+                  onSortChange={bindSort("client_name")}
+                  isFiltered={selectedClientCount > 0}
+                  filterBadgeCount={selectedClientCount}
+                  onClearFilter={() => patchFilter({ clientCsv: "" })}
+                >
+                  <MultiSelectFilterBody
+                    options={clientOptions}
+                    selectedCsv={tableFilter.clientCsv}
+                    onChangeCsv={(clientCsv) => patchFilter({ clientCsv })}
+                    searchPlaceholder="Buscar cliente..."
+                  />
+                </TableColumnHeader>
+              </th>
+
+              <th className={`text-right font-medium ${stickyHeaderClass}`}>
+                <TableColumnHeader
+                  label="Em aberto"
+                  kind="number"
+                  align="right"
+                  width={248}
+                  sortDirection={sortFor("open_deliveries")}
+                  onSortChange={bindSort("open_deliveries")}
+                  isFiltered={Boolean(
+                    tableFilter.openMin || tableFilter.openMax
+                  )}
+                  onClearFilter={() =>
+                    patchFilter({ openMin: "", openMax: "" })
+                  }
+                >
+                  <NumberFilterBody
+                    minValue={tableFilter.openMin}
+                    maxValue={tableFilter.openMax}
+                    presets={[
+                      {
+                        key: "gt0",
+                        label: "Com abertas (> 0)",
+                        active:
+                          tableFilter.openMin === "1" && !tableFilter.openMax,
+                        onSelect: () =>
+                          patchFilter(
+                            tableFilter.openMin === "1" && !tableFilter.openMax
+                              ? { openMin: "", openMax: "" }
+                              : { openMin: "1", openMax: "" }
+                          ),
+                      },
+                      {
+                        key: "eq0",
+                        label: "Zero abertas (0)",
+                        active:
+                          tableFilter.openMin === "0" &&
+                          tableFilter.openMax === "0",
+                        onSelect: () =>
+                          patchFilter(
+                            tableFilter.openMin === "0" &&
+                              tableFilter.openMax === "0"
+                              ? { openMin: "", openMax: "" }
+                              : { openMin: "0", openMax: "0" }
+                          ),
+                      },
+                    ]}
+                    onChangeRange={(openMin, openMax) =>
+                      patchFilter({ openMin, openMax })
+                    }
+                  />
+                </TableColumnHeader>
+              </th>
+
+              <th className={`text-right font-medium ${stickyHeaderClass}`}>
+                <TableColumnHeader
+                  label="Em atraso"
+                  kind="number"
+                  align="right"
+                  width={248}
+                  sortDirection={sortFor("currently_overdue")}
+                  onSortChange={bindSort("currently_overdue")}
+                  isFiltered={Boolean(
+                    tableFilter.overdueMin || tableFilter.overdueMax
+                  )}
+                  onClearFilter={() =>
+                    patchFilter({ overdueMin: "", overdueMax: "" })
+                  }
+                >
+                  <NumberFilterBody
+                    minValue={tableFilter.overdueMin}
+                    maxValue={tableFilter.overdueMax}
+                    presets={[
+                      {
+                        key: "overdue_gt0",
+                        label: "Com atraso (> 0)",
+                        active:
+                          tableFilter.overdueMin === "1" &&
+                          !tableFilter.overdueMax,
+                        onSelect: () =>
+                          patchFilter(
+                            tableFilter.overdueMin === "1" &&
+                              !tableFilter.overdueMax
+                              ? { overdueMin: "", overdueMax: "" }
+                              : { overdueMin: "1", overdueMax: "" }
+                          ),
+                      },
+                      {
+                        key: "overdue_eq0",
+                        label: "Sem atraso (0)",
+                        active:
+                          tableFilter.overdueMin === "0" &&
+                          tableFilter.overdueMax === "0",
+                        onSelect: () =>
+                          patchFilter(
+                            tableFilter.overdueMin === "0" &&
+                              tableFilter.overdueMax === "0"
+                              ? { overdueMin: "", overdueMax: "" }
+                              : { overdueMin: "0", overdueMax: "0" }
+                          ),
+                      },
+                    ]}
+                    onChangeRange={(overdueMin, overdueMax) =>
+                      patchFilter({ overdueMin, overdueMax })
+                    }
+                  />
+                </TableColumnHeader>
+              </th>
+
+              <th className={`text-right font-medium ${stickyHeaderClass}`}>
+                <TableColumnHeader
+                  label="Aguard. cliente"
+                  kind="number"
+                  align="right"
+                  width={256}
+                  sortDirection={sortFor("awaiting_client_action")}
+                  onSortChange={bindSort("awaiting_client_action")}
+                  isFiltered={Boolean(
+                    tableFilter.awaitingMin || tableFilter.awaitingMax
+                  )}
+                  onClearFilter={() =>
+                    patchFilter({ awaitingMin: "", awaitingMax: "" })
+                  }
+                >
+                  <NumberFilterBody
+                    minValue={tableFilter.awaitingMin}
+                    maxValue={tableFilter.awaitingMax}
+                    presets={[
+                      {
+                        key: "awaiting_gt0",
+                        label: "Aguardando (> 0)",
+                        active:
+                          tableFilter.awaitingMin === "1" &&
+                          !tableFilter.awaitingMax,
+                        onSelect: () =>
+                          patchFilter(
+                            tableFilter.awaitingMin === "1" &&
+                              !tableFilter.awaitingMax
+                              ? { awaitingMin: "", awaitingMax: "" }
+                              : { awaitingMin: "1", awaitingMax: "" }
+                          ),
+                      },
+                    ]}
+                    onChangeRange={(awaitingMin, awaitingMax) =>
+                      patchFilter({ awaitingMin, awaitingMax })
+                    }
+                  />
+                </TableColumnHeader>
+              </th>
+
+              <th className={`text-right font-medium ${stickyHeaderClass}`}>
+                <TableColumnHeader
+                  label="% no prazo"
+                  kind="number"
+                  align="right"
+                  width={252}
+                  sortDirection={sortFor("on_time_rate_pct")}
+                  onSortChange={bindSort("on_time_rate_pct")}
+                  isFiltered={Boolean(
+                    tableFilter.ontimeMin || tableFilter.ontimeMax
+                  )}
+                  onClearFilter={() =>
+                    patchFilter({ ontimeMin: "", ontimeMax: "" })
+                  }
+                >
+                  <NumberFilterBody
+                    minValue={tableFilter.ontimeMin}
+                    maxValue={tableFilter.ontimeMax}
+                    unitSuffix="%"
+                    presets={[
+                      {
+                        key: "lt80",
+                        label: "Abaixo de 80%",
+                        active:
+                          !tableFilter.ontimeMin &&
+                          tableFilter.ontimeMax === "79.9",
+                        onSelect: () =>
+                          patchFilter(
+                            !tableFilter.ontimeMin &&
+                              tableFilter.ontimeMax === "79.9"
+                              ? { ontimeMin: "", ontimeMax: "" }
+                              : { ontimeMin: "", ontimeMax: "79.9" }
+                          ),
+                      },
+                      {
+                        key: "eq100",
+                        label: "100% no prazo",
+                        active:
+                          tableFilter.ontimeMin === "100" &&
+                          !tableFilter.ontimeMax,
+                        onSelect: () =>
+                          patchFilter(
+                            tableFilter.ontimeMin === "100" &&
+                              !tableFilter.ontimeMax
+                              ? { ontimeMin: "", ontimeMax: "" }
+                              : { ontimeMin: "100", ontimeMax: "" }
+                          ),
+                      },
+                    ]}
+                    onChangeRange={(ontimeMin, ontimeMax) =>
+                      patchFilter({ ontimeMin, ontimeMax })
+                    }
+                  />
+                </TableColumnHeader>
+              </th>
+            </tr>
+          </thead>
+
+          <tbody
+            className={`divide-y divide-[#E5E8EC] tabular-nums transition-opacity duration-150 ${
+              loadingInitial && items.length > 0 ? "opacity-60" : "opacity-100"
+            }`}
+          >
+            {loadingInitial && items.length === 0 ? (
+              [1, 2, 3, 4].map((r) => (
+                <tr key={r}>
+                  <td colSpan={5} className="py-2">
+                    <div className="h-6 animate-pulse rounded-[6px] bg-[#F6F8F9]" />
+                  </td>
+                </tr>
+              ))
+            ) : items.length === 0 ? (
+              <tr>
+                <td colSpan={5} className="py-8 text-center text-[#8B93A4]">
+                  <p>Nenhum cliente encontrado para os filtros aplicados.</p>
+                  {isTableFiltered && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setTableFilter(DEFAULT_CLIENTS_TABLE_FILTER)
+                      }
+                      className="mt-2 inline-flex items-center gap-1 font-medium text-[#1649FF] hover:underline"
+                    >
+                      <RotateCcw className="h-3 w-3" />
+                      <span>Limpar filtros da tabela</span>
+                    </button>
+                  )}
+                </td>
               </tr>
-            </thead>
-            <tbody className="divide-y divide-[#E5E8EC] tabular-nums">
-              {items.map((client) => {
+            ) : (
+              items.map((client) => {
                 const clientKey = String(client.client_id);
                 return (
                   <tr
@@ -371,36 +742,454 @@ function LazyClientsCard({
                     </td>
                   </tr>
                 );
-              })}
-            </tbody>
-          </table>
+              })
+            )}
+          </tbody>
+        </table>
 
-          {(hasMore || loadingMore) && (
-            <div ref={sentinelRef} className="py-2.5 text-center text-[11px] text-[#687082]">
-              {loadingMore ? (
-                <span className="inline-flex items-center gap-1.5">
-                  <Loader2 className="h-3 w-3 animate-spin text-[#1649FF]" />
-                  <span>Carregando mais clientes...</span>
-                </span>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => void loadMore()}
-                  className="font-medium text-[#687082] hover:text-[#1649FF] tabular-nums"
-                >
-                  Carregar mais clientes ({items.length} de {total})
-                </button>
-              )}
-            </div>
-          )}
+        {(hasMore || loadingMore) && (
+          <div
+            ref={sentinelRef}
+            className="py-2.5 text-center text-[11px] text-[#687082]"
+          >
+            {loadingMore ? (
+              <span className="inline-flex items-center gap-1.5">
+                <Loader2 className="h-3 w-3 animate-spin text-[#1649FF]" />
+                <span>Carregando mais clientes...</span>
+              </span>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void loadMore()}
+                className="font-medium text-[#687082] hover:text-[#1649FF] tabular-nums"
+              >
+                Carregar mais clientes ({items.length} de {total})
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}
+
+type SquadSortField =
+  | "default"
+  | "squad_name"
+  | "total_deliveries"
+  | "open_deliveries"
+  | "currently_overdue"
+  | "needs_reassignment"
+  | "delivered_late_historical";
+
+type SquadNumericMetric = Exclude<SquadSortField, "default" | "squad_name">;
+
+interface SquadTableFilterState {
+  sortBy: SquadSortField;
+  sortDir: SortDirection;
+  squadCsv: string;
+  ranges: Record<SquadNumericMetric, { min: string; max: string }>;
+}
+
+const DEFAULT_SQUAD_TABLE_FILTER: SquadTableFilterState = {
+  sortBy: "default",
+  sortDir: "desc",
+  squadCsv: "",
+  ranges: {
+    total_deliveries: { min: "", max: "" },
+    open_deliveries: { min: "", max: "" },
+    currently_overdue: { min: "", max: "" },
+    needs_reassignment: { min: "", max: "" },
+    delivered_late_historical: { min: "", max: "" },
+  },
+};
+
+function matchesNumericRange(
+  val: number,
+  range: { min: string; max: string }
+): boolean {
+  if (range.min !== "" && val < Number(range.min)) return false;
+  if (range.max !== "" && val > Number(range.max)) return false;
+  return true;
+}
+
+function SquadWorkloadTableCard({
+  rows,
+  squadIdByName,
+  onJumpToDeliveries,
+}: {
+  rows: SquadBreakdownItem[];
+  squadIdByName: Map<string, string>;
+  onJumpToDeliveries: (target: InsightJumpTarget) => void;
+}) {
+  const [filter, setFilter] = useState<SquadTableFilterState>(
+    DEFAULT_SQUAD_TABLE_FILTER
+  );
+
+  const squadOptions = useMemo<SelectFilterOption[]>(
+    () =>
+      rows.map((sq) => ({
+        value: sq.squad_name,
+        label: sq.squad_name,
+      })),
+    [rows]
+  );
+
+  const selectedSquads = useMemo(
+    () => splitCsvTokens(filter.squadCsv),
+    [filter.squadCsv]
+  );
+
+  const hasRangeFilter = Object.values(filter.ranges).some(
+    (r) => r.min !== "" || r.max !== ""
+  );
+  const isFiltered = selectedSquads.length > 0 || hasRangeFilter;
+
+  const visibleRows = useMemo(() => {
+    const filtered = rows.filter((row) => {
+      if (
+        selectedSquads.length > 0 &&
+        !selectedSquads.includes(row.squad_name)
+      ) {
+        return false;
+      }
+      if (!matchesNumericRange(row.total_deliveries, filter.ranges.total_deliveries))
+        return false;
+      if (!matchesNumericRange(row.open_deliveries, filter.ranges.open_deliveries))
+        return false;
+      if (!matchesNumericRange(row.currently_overdue, filter.ranges.currently_overdue))
+        return false;
+      if (
+        !matchesNumericRange(
+          row.needs_reassignment,
+          filter.ranges.needs_reassignment
+        )
+      )
+        return false;
+      if (
+        !matchesNumericRange(
+          row.delivered_late_historical,
+          filter.ranges.delivered_late_historical
+        )
+      )
+        return false;
+      return true;
+    });
+
+    if (filter.sortBy === "default") {
+      return filtered;
+    }
+
+    const sortField = filter.sortBy;
+    const mult = filter.sortDir === "desc" ? -1 : 1;
+    return [...filtered].sort((a, b) => {
+      if (sortField === "squad_name") {
+        return a.squad_name.localeCompare(b.squad_name, "pt-BR") * mult;
+      }
+      const diff = a[sortField] - b[sortField];
+      if (diff !== 0) return diff * mult;
+      return a.squad_name.localeCompare(b.squad_name, "pt-BR");
+    });
+  }, [rows, selectedSquads, filter]);
+
+  const setMetricRange = (
+    metric: SquadNumericMetric,
+    min: string,
+    max: string
+  ) => {
+    setFilter((prev) => ({
+      ...prev,
+      ranges: {
+        ...prev.ranges,
+        [metric]: { min, max },
+      },
+    }));
+  };
+
+  const bindSort =
+    (field: Exclude<SquadSortField, "default">) =>
+    (dir: SortDirection | null) => {
+      setFilter((prev) => ({
+        ...prev,
+        sortBy: dir ? field : "default",
+        sortDir: dir ?? "desc",
+      }));
+    };
+
+  const sortFor = (
+    field: Exclude<SquadSortField, "default">
+  ): SortDirection | null =>
+    filter.sortBy === field ? filter.sortDir : null;
+
+  const renderMetricHeader = (metric: SquadNumericMetric, label: string) => {
+    const r = filter.ranges[metric];
+    const active = r.min !== "" || r.max !== "";
+    return (
+      <th key={metric} className="pb-2 text-right font-medium">
+        <TableColumnHeader
+          label={label}
+          kind="number"
+          align="right"
+          width={244}
+          sortDirection={sortFor(metric)}
+          onSortChange={bindSort(metric)}
+          isFiltered={active}
+          onClearFilter={() => setMetricRange(metric, "", "")}
+        >
+          <NumberFilterBody
+            minValue={r.min}
+            maxValue={r.max}
+            presets={[
+              {
+                key: "gt0",
+                label: "Maior que 0",
+                active: r.min === "1" && r.max === "",
+                onSelect: () =>
+                  r.min === "1" && r.max === ""
+                    ? setMetricRange(metric, "", "")
+                    : setMetricRange(metric, "1", ""),
+              },
+              {
+                key: "eq0",
+                label: "Igual a 0",
+                active: r.min === "0" && r.max === "0",
+                onSelect: () =>
+                  r.min === "0" && r.max === "0"
+                    ? setMetricRange(metric, "", "")
+                    : setMetricRange(metric, "0", "0"),
+              },
+            ]}
+            onChangeRange={(min, max) => setMetricRange(metric, min, max)}
+          />
+        </TableColumnHeader>
+      </th>
+    );
+  };
+
+  return (
+    <section className="rounded-[10px] border border-[#E5E8EC] bg-white p-5 lg:col-span-7">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <h2 className="font-display text-sm font-semibold text-[#23292E]">
+            Carga operacional por Squad
+          </h2>
+          <p className="text-xs text-[#687082]">
+            Clique na Squad para abrir as entregas ou nos cabeçalhos para
+            filtrar e ordenar
+          </p>
         </div>
-      )}
+        {(isFiltered || filter.sortBy !== "default") && (
+          <button
+            type="button"
+            onClick={() => setFilter(DEFAULT_SQUAD_TABLE_FILTER)}
+            className="inline-flex items-center gap-1 rounded-[6px] px-2 py-0.5 text-[11px] font-medium text-[#1649FF] hover:bg-[#EEF2FF]"
+          >
+            <RotateCcw className="h-3 w-3" />
+            <span>Resetar tabela</span>
+          </button>
+        )}
+      </div>
+
+      <div className="mt-4 overflow-x-auto">
+        <table className="min-w-full text-left text-xs">
+          <thead>
+            <tr className="border-b border-[#E5E8EC] text-[11px] font-medium text-[#687082]">
+              <th className="pb-2 font-medium">
+                <TableColumnHeader
+                  label="Squad"
+                  kind="category"
+                  width={240}
+                  sortDirection={sortFor("squad_name")}
+                  onSortChange={bindSort("squad_name")}
+                  isFiltered={selectedSquads.length > 0}
+                  filterBadgeCount={selectedSquads.length}
+                  onClearFilter={() =>
+                    setFilter((prev) => ({ ...prev, squadCsv: "" }))
+                  }
+                >
+                  <MultiSelectFilterBody
+                    options={squadOptions}
+                    selectedCsv={filter.squadCsv}
+                    onChangeCsv={(squadCsv) =>
+                      setFilter((prev) => ({ ...prev, squadCsv }))
+                    }
+                  />
+                </TableColumnHeader>
+              </th>
+              {renderMetricHeader("total_deliveries", "Total")}
+              {renderMetricHeader("open_deliveries", "Em aberto")}
+              {renderMetricHeader("currently_overdue", "Atrasadas")}
+              {renderMetricHeader("needs_reassignment", "Sem responsável")}
+              {renderMetricHeader("delivered_late_historical", "Atraso hist.")}
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-[#E5E8EC] tabular-nums">
+            {visibleRows.length === 0 ? (
+              <tr>
+                <td colSpan={6} className="py-8 text-center text-[#8B93A4]">
+                  <p>Nenhuma Squad corresponde aos filtros aplicados.</p>
+                  {isFiltered && (
+                    <button
+                      type="button"
+                      onClick={() => setFilter(DEFAULT_SQUAD_TABLE_FILTER)}
+                      className="mt-2 inline-flex items-center gap-1 font-medium text-[#1649FF] hover:underline"
+                    >
+                      <RotateCcw className="h-3 w-3" />
+                      <span>Limpar filtros da tabela</span>
+                    </button>
+                  )}
+                </td>
+              </tr>
+            ) : (
+              visibleRows.map((sq) => {
+                const sqKey =
+                  sq.squad_name === "Sem squad"
+                    ? "none"
+                    : squadIdByName.get(sq.squad_name);
+                return (
+                  <tr
+                    key={sq.squad_name}
+                    onClick={() => {
+                      if (sqKey) {
+                        onJumpToDeliveries({
+                          filters: { squadId: sqKey, quickFilter: "all" },
+                          sortBy: "priority",
+                          sortDir: "asc",
+                        });
+                      }
+                    }}
+                    className={
+                      sqKey ? "cursor-pointer hover:bg-[#F9FAFB]" : undefined
+                    }
+                  >
+                    <td className="py-2.5 font-medium text-[#23292E]">
+                      {sq.squad_name}
+                    </td>
+                    <td className="py-2.5 text-right text-[#404555]">
+                      {sq.total_deliveries}
+                    </td>
+                    <td className="py-2.5 text-right text-[#404555]">
+                      {sqKey && sq.open_deliveries > 0 ? (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onJumpToDeliveries({
+                              filters: {
+                                squadId: sqKey,
+                                quickFilter: "open",
+                                status: "",
+                              },
+                              sortBy: "due_date",
+                              sortDir: "asc",
+                            });
+                          }}
+                          className="hover:text-[#1649FF] hover:underline"
+                        >
+                          {sq.open_deliveries}
+                        </button>
+                      ) : (
+                        sq.open_deliveries
+                      )}
+                    </td>
+                    <td
+                      className={`py-2.5 text-right font-medium ${
+                        sq.currently_overdue > 0
+                          ? "text-[#DC2626]"
+                          : "text-[#8B93A4]"
+                      }`}
+                    >
+                      {sqKey && sq.currently_overdue > 0 ? (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onJumpToDeliveries({
+                              filters: {
+                                squadId: sqKey,
+                                quickFilter: "overdue",
+                                status: "",
+                              },
+                              sortBy: "due_date",
+                              sortDir: "asc",
+                            });
+                          }}
+                          className="hover:underline"
+                        >
+                          {sq.currently_overdue}
+                        </button>
+                      ) : (
+                        sq.currently_overdue
+                      )}
+                    </td>
+                    <td
+                      className={`py-2.5 text-right font-medium ${
+                        sq.needs_reassignment > 0
+                          ? "text-[#DC2626]"
+                          : "text-[#8B93A4]"
+                      }`}
+                    >
+                      {sqKey && sq.needs_reassignment > 0 ? (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onJumpToDeliveries({
+                              filters: {
+                                squadId: sqKey,
+                                quickFilter: "needs_reassignment",
+                                status: "",
+                              },
+                              sortBy: "due_date",
+                              sortDir: "asc",
+                            });
+                          }}
+                          className="hover:underline"
+                        >
+                          {sq.needs_reassignment}
+                        </button>
+                      ) : (
+                        sq.needs_reassignment
+                      )}
+                    </td>
+                    <td className="py-2.5 text-right text-[#687082]">
+                      {sqKey && sq.delivered_late_historical > 0 ? (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onJumpToDeliveries({
+                              filters: {
+                                squadId: sqKey,
+                                quickFilter: "delivered_late",
+                                status: "",
+                              },
+                              sortBy: "delivered_date",
+                              sortDir: "desc",
+                            });
+                          }}
+                          className="hover:text-[#1649FF] hover:underline"
+                        >
+                          {sq.delivered_late_historical}
+                        </button>
+                      ) : (
+                        sq.delivered_late_historical
+                      )}
+                    </td>
+                  </tr>
+                );
+              })
+            )}
+          </tbody>
+        </table>
+      </div>
     </section>
   );
 }
 
 export function InsightsView({
   role,
+  currentAssigneeId = null,
   token,
   scopeQuery,
   refreshTick,
@@ -413,6 +1202,26 @@ export function InsightsView({
   onJumpToDeliveries,
 }: InsightsViewProps) {
   const isAnalyst = role === "analyst";
+
+  const scopePills = useMemo(
+    () =>
+      buildActiveFilterPills(
+        activeFilters,
+        role,
+        metadata,
+        onChangeScopeFilter,
+        { includeSearch: true, includeQuickFilter: false }
+      ),
+    [activeFilters, role, metadata, onChangeScopeFilter]
+  );
+
+  const squadIdByName = useMemo(
+    () =>
+      new Map(
+        (metadata?.squads || []).map((sq) => [sq.name, String(sq.id)])
+      ),
+    [metadata?.squads]
+  );
 
   if (loading && !summary) {
     return (
@@ -442,159 +1251,47 @@ export function InsightsView({
     ...summary.by_status.map((s) => s.count)
   );
 
-  const squadIdByName = new Map(
-    (metadata?.squads || []).map((sq) => [sq.name, String(sq.id)])
-  );
-
   const anomalyEntries = summary.import_batch
     ? Object.entries(summary.import_batch.anomalies_summary).sort(
         (a, b) => b[1] - a[1]
       )
     : [];
 
-  const scopePills: Array<{
-    key: string;
-    label: string;
-    clearPatch: Partial<FilterValues>;
-  }> = [];
-
-  if (activeFilters.search.trim()) {
-    scopePills.push({
-      key: "search",
-      label: `Busca: "${activeFilters.search.trim()}"`,
-      clearPatch: { search: "" },
-    });
-  }
-  if (isAnalyst && activeFilters.assigneeId) {
-    const assigneeName =
-      activeFilters.assigneeId === "me"
-        ? "Minhas entregas"
-        : metadata?.assignees.find(
-            (a) => String(a.id) === activeFilters.assigneeId
-          )?.name || `Analista #${activeFilters.assigneeId}`;
-    scopePills.push({
-      key: "assignee",
-      label: `Responsável: ${assigneeName}`,
-      clearPatch: { assigneeId: "" },
-    });
-  }
-  if (activeFilters.status) {
-    scopePills.push({
-      key: "status",
-      label: `Etapa: ${STATUS_LABELS[activeFilters.status] || activeFilters.status}`,
-      clearPatch: { status: "" },
-    });
-  }
-  if (activeFilters.requestedMonth) {
-    scopePills.push({
-      key: "month",
-      label: `Mês: ${formatYearMonthPtBr(activeFilters.requestedMonth)}`,
-      clearPatch: { requestedMonth: "" },
-    });
-  }
-  if (isAnalyst && activeFilters.qualityFlag) {
-    scopePills.push({
-      key: "qualityFlag",
-      label: `Ressalva: ${QUALITY_FLAG_METADATA[activeFilters.qualityFlag]?.label || activeFilters.qualityFlag}`,
-      clearPatch: { qualityFlag: "" },
-    });
-  }
-
-  const hasAnyScopeFilter = Boolean(
-    activeFilters.clientId ||
-      activeFilters.squadId ||
-      activeFilters.deliveryType ||
-      scopePills.length > 0
-  );
-
   return (
     <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2">
-          {isAnalyst && (
-            <select
-              aria-label="Recortar indicadores por cliente"
-              value={activeFilters.clientId}
-              onChange={(e) =>
-                onChangeScopeFilter({ clientId: e.target.value })
-              }
-              className="h-8.5 max-w-[200px] rounded-[8px] border border-[#E5E8EC] bg-white px-2.5 text-xs text-[#404555] focus:border-[#1649FF] focus:outline-none"
-            >
-              <option value="">Todos os clientes</option>
-              {(metadata?.clients || []).map((client) => (
-                <option key={client.id} value={String(client.id)}>
-                  {client.name}
-                </option>
-              ))}
-            </select>
-          )}
+      <div className="space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <ScopeFilterPopoverButton
+              role={role}
+              currentAssigneeId={currentAssigneeId}
+              metadata={metadata}
+              values={activeFilters}
+              onChange={onChangeScopeFilter}
+              onReset={onResetScopeFilters}
+              activeCount={scopePills.length}
+              label="Filtrar painel"
+            />
 
-          {isAnalyst && (
-            <select
-              aria-label="Recortar indicadores por squad"
-              value={activeFilters.squadId}
-              onChange={(e) => onChangeScopeFilter({ squadId: e.target.value })}
-              className="h-8.5 rounded-[8px] border border-[#E5E8EC] bg-white px-2.5 text-xs text-[#404555] focus:border-[#1649FF] focus:outline-none"
-            >
-              <option value="">Todas as squads</option>
-              {(metadata?.squads || []).map((squad) => (
-                <option key={squad.id} value={String(squad.id)}>
-                  {squad.name}
-                </option>
-              ))}
-              <option value="none">Sem squad</option>
-            </select>
-          )}
-
-          <select
-            aria-label="Recortar indicadores por tipo de entrega"
-            value={activeFilters.deliveryType}
-            onChange={(e) =>
-              onChangeScopeFilter({ deliveryType: e.target.value })
-            }
-            className="h-8.5 rounded-[8px] border border-[#E5E8EC] bg-white px-2.5 text-xs text-[#404555] focus:border-[#1649FF] focus:outline-none"
-          >
-            <option value="">Todos os tipos</option>
-            {(metadata?.delivery_types || []).map((dt) => (
-              <option key={dt.key} value={dt.key}>
-                {dt.label_pt || DELIVERY_TYPE_LABELS[dt.key] || dt.key}
-              </option>
-            ))}
-          </select>
-
-          {scopePills.map((pill) => (
-            <span
-              key={pill.key}
-              className="inline-flex items-center gap-1.5 rounded-full border border-[#CDD9FF] bg-[#EEF2FF] px-2.5 py-1 text-xs font-medium text-[#1649FF]"
-            >
-              <span>{pill.label}</span>
+            {scopePills.length > 0 && (
               <button
                 type="button"
-                onClick={() => onChangeScopeFilter(pill.clearPatch)}
-                aria-label={`Remover filtro ${pill.label}`}
-                className="rounded-full p-0.5 hover:bg-black/10"
+                onClick={onResetScopeFilters}
+                className="pressable inline-flex h-8.5 items-center gap-1 rounded-[8px] px-2.5 text-xs font-medium text-[#687082] hover:bg-white hover:text-[#23292E]"
               >
-                <X className="h-3 w-3" />
+                <RotateCcw className="h-3.5 w-3.5" />
+                <span>Limpar recorte</span>
               </button>
-            </span>
-          ))}
+            )}
+          </div>
 
-          {hasAnyScopeFilter && (
-            <button
-              type="button"
-              onClick={onResetScopeFilters}
-              className="pressable inline-flex h-8.5 items-center gap-1 rounded-[8px] px-2.5 text-xs font-medium text-[#687082] hover:bg-white hover:text-[#23292E]"
-            >
-              <RotateCcw className="h-3.5 w-3.5" />
-              Limpar recorte
-            </button>
-          )}
+          <span className="text-[11px] text-[#8B93A4]">
+            Clique em qualquer barra, linha ou indicador para abrir as entregas
+            correspondentes
+          </span>
         </div>
 
-        <span className="text-[11px] text-[#8B93A4]">
-          Clique em qualquer barra, linha ou indicador para abrir as entregas
-          correspondentes
-        </span>
+        <ActiveFilterPills pills={scopePills} />
       </div>
 
       <div className="grid grid-cols-2 gap-px overflow-hidden rounded-[10px] border border-[#E5E8EC] bg-[#E5E8EC] lg:grid-cols-4">
@@ -875,6 +1572,8 @@ export function InsightsView({
                 st.count > 0 ? 3 : 0,
                 Math.round((st.count / maxStatusCount) * 100)
               );
+              const barColorClass =
+                STATUS_DOT_CLASSES[st.status] || "bg-slate-400";
               return (
                 <button
                   key={st.status}
@@ -891,9 +1590,7 @@ export function InsightsView({
                   <div className="flex items-center justify-between text-xs">
                     <span className="inline-flex items-center gap-2 font-medium text-[#23292E] group-hover:text-[#1649FF]">
                       <span
-                        className={`h-2 w-2 rounded-full ${
-                          STATUS_DOT_CLASSES[st.status] || "bg-slate-400"
-                        }`}
+                        className={`h-2 w-2 rounded-full ${barColorClass}`}
                       />
                       {st.label_pt}
                     </span>
@@ -904,7 +1601,7 @@ export function InsightsView({
                   <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[#F1F3F6]">
                     <div
                       style={{ width: `${widthPct}%` }}
-                      className="h-full rounded-full bg-[#23292E] group-hover:bg-[#1649FF]"
+                      className={`h-full rounded-full transition-opacity duration-150 group-hover:opacity-85 ${barColorClass}`}
                     />
                   </div>
                 </button>
@@ -1001,176 +1698,11 @@ export function InsightsView({
         </section>
 
         {isAnalyst && (
-          <section className="rounded-[10px] border border-[#E5E8EC] bg-white p-5 lg:col-span-7">
-            <h2 className="font-display text-sm font-semibold text-[#23292E]">
-              Carga operacional por Squad
-            </h2>
-            <p className="text-xs text-[#687082]">
-              Clique na Squad ou em um indicador específico da linha para abrir
-              a fila correspondente
-            </p>
-
-            <div className="mt-4 overflow-x-auto">
-              <table className="min-w-full text-left text-xs">
-                <thead>
-                  <tr className="border-b border-[#E5E8EC] text-[11px] font-medium text-[#687082]">
-                    <th className="pb-2 font-medium">Squad</th>
-                    <th className="pb-2 text-right font-medium">Total</th>
-                    <th className="pb-2 text-right font-medium">Em aberto</th>
-                    <th className="pb-2 text-right font-medium">Atrasadas</th>
-                    <th className="pb-2 text-right font-medium">
-                      Sem responsável
-                    </th>
-                    <th className="pb-2 text-right font-medium">
-                      Atraso hist.
-                    </th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#E5E8EC] tabular-nums">
-                  {summary.by_squad.map((sq) => {
-                    const sqKey =
-                      sq.squad_name === "Sem squad"
-                        ? "none"
-                        : squadIdByName.get(sq.squad_name);
-                    return (
-                      <tr
-                        key={sq.squad_name}
-                        onClick={() => {
-                          if (sqKey) {
-                            onJumpToDeliveries({
-                              filters: { squadId: sqKey, quickFilter: "all" },
-                              sortBy: "priority",
-                              sortDir: "asc",
-                            });
-                          }
-                        }}
-                        className={
-                          sqKey
-                            ? "cursor-pointer hover:bg-[#F9FAFB]"
-                            : undefined
-                        }
-                      >
-                        <td className="py-2.5 font-medium text-[#23292E]">
-                          {sq.squad_name}
-                        </td>
-                        <td className="py-2.5 text-right text-[#404555]">
-                          {sq.total_deliveries}
-                        </td>
-                        <td className="py-2.5 text-right text-[#404555]">
-                          {sqKey && sq.open_deliveries > 0 ? (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onJumpToDeliveries({
-                                  filters: {
-                                    squadId: sqKey,
-                                    quickFilter: "open",
-                                    status: "",
-                                  },
-                                  sortBy: "due_date",
-                                  sortDir: "asc",
-                                });
-                              }}
-                              className="hover:text-[#1649FF] hover:underline"
-                            >
-                              {sq.open_deliveries}
-                            </button>
-                          ) : (
-                            sq.open_deliveries
-                          )}
-                        </td>
-                        <td
-                          className={`py-2.5 text-right font-medium ${
-                            sq.currently_overdue > 0
-                              ? "text-[#DC2626]"
-                              : "text-[#8B93A4]"
-                          }`}
-                        >
-                          {sqKey && sq.currently_overdue > 0 ? (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onJumpToDeliveries({
-                                  filters: {
-                                    squadId: sqKey,
-                                    quickFilter: "overdue",
-                                    status: "",
-                                  },
-                                  sortBy: "due_date",
-                                  sortDir: "asc",
-                                });
-                              }}
-                              className="hover:underline"
-                            >
-                              {sq.currently_overdue}
-                            </button>
-                          ) : (
-                            sq.currently_overdue
-                          )}
-                        </td>
-                        <td
-                          className={`py-2.5 text-right font-medium ${
-                            sq.needs_reassignment > 0
-                              ? "text-[#DC2626]"
-                              : "text-[#8B93A4]"
-                          }`}
-                        >
-                          {sqKey && sq.needs_reassignment > 0 ? (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onJumpToDeliveries({
-                                  filters: {
-                                    squadId: sqKey,
-                                    quickFilter: "needs_reassignment",
-                                    status: "",
-                                  },
-                                  sortBy: "due_date",
-                                  sortDir: "asc",
-                                });
-                              }}
-                              className="hover:underline"
-                            >
-                              {sq.needs_reassignment}
-                            </button>
-                          ) : (
-                            sq.needs_reassignment
-                          )}
-                        </td>
-                        <td className="py-2.5 text-right text-[#687082]">
-                          {sqKey && sq.delivered_late_historical > 0 ? (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onJumpToDeliveries({
-                                  filters: {
-                                    squadId: sqKey,
-                                    quickFilter: "delivered_late",
-                                    status: "",
-                                  },
-                                  sortBy: "delivered_date",
-                                  sortDir: "desc",
-                                });
-                              }}
-                              className="hover:text-[#1649FF] hover:underline"
-                            >
-                              {sq.delivered_late_historical}
-                            </button>
-                          ) : (
-                            sq.delivered_late_historical
-                          )}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          </section>
+          <SquadWorkloadTableCard
+            rows={summary.by_squad}
+            squadIdByName={squadIdByName}
+            onJumpToDeliveries={onJumpToDeliveries}
+          />
         )}
       </div>
 
@@ -1179,6 +1711,7 @@ export function InsightsView({
           <LazyClientsCard
             token={token}
             scopeQuery={scopeQuery}
+            metadata={metadata}
             refreshTick={refreshTick}
             fallbackItems={summary.top_clients}
             onJumpToDeliveries={onJumpToDeliveries}

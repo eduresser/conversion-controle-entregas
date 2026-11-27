@@ -32,15 +32,17 @@ import type {
   InboxSectionKey,
   MetadataResponse,
   QuickFilterKey,
+  SortDirection,
   TableColumnKey,
   WorkspaceView,
 } from "@/lib/types";
 import {
   INITIAL_FILTERS,
+  buildDeliveriesQueryFromFilters,
   buildLoginRedirectUrl,
+  buildScopeQueryFromFilters,
   consumeRedirectNotice,
   parseWorkspaceUrlState,
-  resolveAssigneeFilterId,
   serializeWorkspaceUrl,
   type WorkspaceUrlState,
 } from "@/lib/url-state";
@@ -98,6 +100,11 @@ function WorkspaceScreen() {
     return qs ? `/?${qs}` : "/";
   }, [searchParams]);
 
+  const latestUrlStateRef = React.useRef(urlState);
+  useEffect(() => {
+    latestUrlStateRef.current = urlState;
+  }, [urlState]);
+
   const handleAuthExpired = useCallback(() => {
     logout();
     router.replace(buildLoginRedirectUrl(currentPathWithSearch));
@@ -108,7 +115,8 @@ function WorkspaceScreen() {
       updater: (current: WorkspaceUrlState) => WorkspaceUrlState,
       historyMode: "push" | "replace" = "replace"
     ) => {
-      const nextState = updater(urlState);
+      const nextState = updater(latestUrlStateRef.current);
+      latestUrlStateRef.current = nextState;
       const nextUrl = serializeWorkspaceUrl(nextState);
       if (nextUrl === currentPathWithSearch) {
         return;
@@ -119,7 +127,7 @@ function WorkspaceScreen() {
         router.replace(nextUrl, { scroll: false });
       }
     },
-    [urlState, currentPathWithSearch, router]
+    [currentPathWithSearch, router]
   );
 
   useEffect(() => {
@@ -218,109 +226,35 @@ function WorkspaceScreen() {
     };
   }, [token, user, handleAuthExpired]);
 
-  const resolvedAssigneeId = useMemo(
-    () => resolveAssigneeFilterId(urlState.filters.assigneeId, user),
-    [urlState.filters.assigneeId, user]
-  );
-
-  const isUnassignedSquadFilter =
-    user?.role === "analyst" && urlState.filters.squadId === "none";
-  const numericSquadFilter =
-    user?.role === "analyst" &&
-    urlState.filters.squadId &&
-    urlState.filters.squadId !== "none"
-      ? Number(urlState.filters.squadId)
-      : undefined;
-
   const dashboardScopeQuery = useMemo<DashboardSummaryQuery>(() => {
-    const applyScope = urlState.view !== "inbox";
+    if (urlState.view === "inbox") {
+      return { reference_date: referenceDate };
+    }
     return {
       reference_date: referenceDate,
-      client_id:
-        applyScope && user?.role === "analyst" && urlState.filters.clientId
-          ? Number(urlState.filters.clientId)
-          : undefined,
-      squad_id: applyScope ? numericSquadFilter : undefined,
-      unassigned_squad_only: applyScope ? isUnassignedSquadFilter : undefined,
-      assignee_id: applyScope ? resolvedAssigneeId : undefined,
-      delivery_type: applyScope
-        ? urlState.filters.deliveryType || undefined
-        : undefined,
-      status: applyScope ? urlState.filters.status || undefined : undefined,
-      requested_month: applyScope
-        ? urlState.filters.requestedMonth || undefined
-        : undefined,
-      quality_flag:
-        applyScope && user?.role === "analyst"
-          ? urlState.filters.qualityFlag || undefined
-          : undefined,
-      search: applyScope
-        ? urlState.filters.search.trim() || undefined
-        : undefined,
+      ...buildScopeQueryFromFilters(urlState.filters, user),
     };
-  }, [
-    urlState.view,
-    referenceDate,
-    user?.role,
-    urlState.filters.clientId,
-    numericSquadFilter,
-    isUnassignedSquadFilter,
-    resolvedAssigneeId,
-    urlState.filters.deliveryType,
-    urlState.filters.status,
-    urlState.filters.requestedMonth,
-    urlState.filters.qualityFlag,
-    urlState.filters.search,
-  ]);
+  }, [urlState.view, urlState.filters, user, referenceDate]);
 
   const baseDeliveriesQuery = useMemo<
     Omit<DeliveryListQuery, "page" | "page_size">
-  >(() => {
-    const qf = urlState.filters.quickFilter;
-    return {
-      search: urlState.filters.search.trim() || undefined,
-      client_id:
-        user?.role === "analyst" && urlState.filters.clientId
-          ? Number(urlState.filters.clientId)
-          : undefined,
-      squad_id: numericSquadFilter,
-      unassigned_squad_only: isUnassignedSquadFilter,
-      assignee_id: resolvedAssigneeId,
-      delivery_type: urlState.filters.deliveryType || undefined,
-      status: urlState.filters.status || undefined,
-      requested_month: urlState.filters.requestedMonth || undefined,
-      open_only: qf === "open",
-      overdue_only: qf === "overdue",
-      on_track_only: qf === "on_track",
-      delivered_late_only: qf === "delivered_late",
-      delivered_on_time_only: qf === "delivered_on_time",
-      awaiting_client_only: qf === "awaiting_client",
-      needs_reassignment_only: qf === "needs_reassignment",
-      has_quality_flags: qf === "has_quality_flags",
-      quality_flag:
-        user?.role === "analyst"
-          ? urlState.filters.qualityFlag || undefined
-          : undefined,
-      sort_by: urlState.sortBy,
-      sort_dir: urlState.sortDir,
-      reference_date: referenceDate,
-    };
-  }, [
-    user?.role,
-    urlState.filters.search,
-    urlState.filters.clientId,
-    numericSquadFilter,
-    isUnassignedSquadFilter,
-    resolvedAssigneeId,
-    urlState.filters.deliveryType,
-    urlState.filters.status,
-    urlState.filters.requestedMonth,
-    urlState.filters.qualityFlag,
-    urlState.filters.quickFilter,
-    urlState.sortBy,
-    urlState.sortDir,
-    referenceDate,
-  ]);
+  >(
+    () =>
+      buildDeliveriesQueryFromFilters(
+        urlState.filters,
+        user,
+        urlState.sortBy,
+        urlState.sortDir,
+        referenceDate
+      ),
+    [
+      urlState.filters,
+      user,
+      urlState.sortBy,
+      urlState.sortDir,
+      referenceDate,
+    ]
+  );
 
   useEffect(() => {
     if (!token || !user) {
@@ -473,19 +407,13 @@ function WorkspaceScreen() {
     [user]
   );
 
-  const handleChangeSort = useCallback(
-    (field: DeliverySortBy) => {
+  const handleSetSort = useCallback(
+    (field: DeliverySortBy | null, dir: SortDirection = "asc") => {
       navigateUrlState((curr) => {
-        if (field === "priority") {
+        if (!field || field === "priority") {
           return { ...curr, sortBy: "priority", sortDir: "asc" };
         }
-        if (curr.sortBy === field) {
-          return {
-            ...curr,
-            sortDir: curr.sortDir === "asc" ? "desc" : "asc",
-          };
-        }
-        return { ...curr, sortBy: field, sortDir: "asc" };
+        return { ...curr, sortBy: field, sortDir: dir };
       }, "replace");
     },
     [navigateUrlState]
@@ -747,15 +675,19 @@ function WorkspaceScreen() {
             {urlState.layout === "table" ? (
               <DeliveryTable
                 role={user.role}
+                currentAssigneeId={user.assignee_id}
                 token={token}
                 baseQuery={baseDeliveriesQuery}
+                filterValues={filtersWithLiveSearch}
+                metadata={metadata}
                 refreshTick={refreshTick}
-                assignees={metadata?.assignees || []}
                 selectedDeliveryId={urlState.deliveryId}
                 visibleColumns={visibleColumns}
                 sortBy={urlState.sortBy}
                 sortDir={urlState.sortDir}
-                onChangeSort={handleChangeSort}
+                onSetSort={handleSetSort}
+                onFilterChange={handleFilterChange}
+                onResetFilters={handleResetFilters}
                 onSelectDelivery={handleOpenDeliveryDrawer}
                 onOrderedIdsChange={setDeliveriesVisibleIds}
                 onBulkUpdated={() => setRefreshTick((prev) => prev + 1)}
@@ -781,8 +713,10 @@ function WorkspaceScreen() {
         {activeView === "inbox" && (
           <ActionInboxView
             role={user.role}
+            currentAssigneeId={user.assignee_id}
             token={token}
             referenceDate={referenceDate}
+            metadata={metadata}
             assignees={metadata?.assignees || []}
             selectedDeliveryId={urlState.deliveryId}
             activeSection={urlState.inboxSection}
@@ -797,6 +731,7 @@ function WorkspaceScreen() {
         {activeView === "insights" && (
           <InsightsView
             role={user.role}
+            currentAssigneeId={user.assignee_id}
             token={token}
             scopeQuery={dashboardScopeQuery}
             refreshTick={refreshTick}

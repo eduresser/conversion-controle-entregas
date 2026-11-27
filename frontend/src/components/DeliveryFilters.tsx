@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import {
   Check,
   Kanban,
@@ -9,16 +9,24 @@ import {
   SlidersHorizontal,
   Table2,
   UserCheck,
-  X,
 } from "lucide-react";
-import { formatYearMonthPtBr, QUALITY_FLAG_METADATA } from "@/lib/labels";
 import type {
   DeliveriesLayoutMode,
   MetadataResponse,
   TableColumnKey,
   UserRole,
 } from "@/lib/types";
-import { hasActiveScopeFilters, type FilterValues } from "@/lib/url-state";
+import {
+  hasActiveScopeFilters,
+  splitCsvTokens,
+  toggleCsvToken,
+  type FilterValues,
+} from "@/lib/url-state";
+import {
+  ActiveFilterPills,
+  ScopeFilterPopoverButton,
+  buildActiveFilterPills,
+} from "./ScopeFilterControls";
 
 export type { FilterValues };
 
@@ -49,6 +57,27 @@ const OPTIONAL_COLUMNS: Array<{
   { key: "revisions", label: "Revisões" },
 ];
 
+function isColumnFiltered(col: TableColumnKey, values: FilterValues): boolean {
+  switch (col) {
+    case "client":
+      return Boolean(values.clientId);
+    case "type":
+      return Boolean(values.deliveryType);
+    case "owner":
+      return Boolean(values.assigneeId || values.squadId);
+    case "requested_date":
+      return Boolean(
+        values.requestedMonth || values.requestedFrom || values.requestedTo
+      );
+    case "due_date":
+      return Boolean(values.dueFrom || values.dueTo);
+    case "status":
+      return Boolean(values.status);
+    case "revisions":
+      return Boolean(values.revisionsMin || values.revisionsMax);
+  }
+}
+
 export function DeliveryFilters({
   role,
   currentAssigneeId,
@@ -64,75 +93,45 @@ export function DeliveryFilters({
   const [columnsOpen, setColumnsOpen] = useState(false);
 
   const isAnalyst = role === "analyst";
+  const assigneeTokens = useMemo(
+    () => splitCsvTokens(values.assigneeId),
+    [values.assigneeId]
+  );
+
   const isMineActive =
     isAnalyst &&
     currentAssigneeId !== null &&
-    (values.assigneeId === "me" ||
-      values.assigneeId === String(currentAssigneeId));
-
-  const resolvedSelectAssigneeValue =
-    values.assigneeId === "me" && currentAssigneeId !== null
-      ? String(currentAssigneeId)
-      : values.assigneeId === "me"
-        ? ""
-        : values.assigneeId;
+    (assigneeTokens.includes("me") ||
+      (assigneeTokens.length === 1 &&
+        assigneeTokens[0] === String(currentAssigneeId)));
 
   const hasActiveFilters = hasActiveScopeFilters(values);
 
-  const contextualChips: Array<{
-    id: string;
-    label: string;
-    tone: "brand" | "warning";
-    onClear: () => void;
-  }> = [];
+  const pills = useMemo(
+    () =>
+      buildActiveFilterPills(values, role, metadata, onChange, {
+        includeSearch: false,
+        includeQuickFilter: true,
+      }),
+    [values, role, metadata, onChange]
+  );
 
-  if (values.requestedMonth) {
-    contextualChips.push({
-      id: "month",
-      label: `Solicitadas em ${formatYearMonthPtBr(values.requestedMonth)}`,
-      tone: "brand",
-      onClear: () => onChange({ requestedMonth: "" }),
-    });
-  }
-
-  if (values.quickFilter === "open") {
-    contextualChips.push({
-      id: "open",
-      label: "Somente entregas em aberto",
-      tone: "brand",
-      onClear: () => onChange({ quickFilter: "all" }),
-    });
-  } else if (values.quickFilter === "delivered_on_time") {
-    contextualChips.push({
-      id: "delivered_on_time",
-      label: "Aprovadas dentro do prazo",
-      tone: "brand",
-      onClear: () => onChange({ quickFilter: "all" }),
-    });
-  } else if (values.quickFilter === "has_quality_flags" && isAnalyst) {
-    contextualChips.push({
-      id: "has_quality_flags",
-      label: "Com ressalvas de saneamento na origem",
-      tone: "warning",
-      onClear: () => onChange({ quickFilter: "all" }),
-    });
-  }
-
-  if (values.qualityFlag && isAnalyst) {
-    const flagMeta = QUALITY_FLAG_METADATA[values.qualityFlag];
-    contextualChips.push({
-      id: "quality_flag",
-      label: `Ressalva: ${flagMeta?.label || values.qualityFlag}`,
-      tone: "warning",
-      onClear: () => onChange({ qualityFlag: "" }),
-    });
-  }
+  const hiddenFilteredCount = useMemo(
+    () =>
+      OPTIONAL_COLUMNS.filter(
+        (col) =>
+          (!col.analystOnly || isAnalyst) &&
+          !visibleColumns.includes(col.key) &&
+          isColumnFiltered(col.key, values)
+      ).length,
+    [isAnalyst, visibleColumns, values]
+  );
 
   return (
-    <div className="space-y-2.5">
-      <div className="flex flex-col gap-2.5 xl:flex-row xl:items-center xl:justify-between">
+    <div className="space-y-2">
+      <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex flex-wrap items-center gap-2">
-          <div className="relative w-full sm:w-64">
+          <div className="relative w-full sm:w-68">
             <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-[#8B93A4]" />
             <input
               type="search"
@@ -151,11 +150,18 @@ export function DeliveryFilters({
           {isAnalyst && currentAssigneeId !== null && (
             <button
               type="button"
-              onClick={() =>
+              onClick={() => {
+                if (
+                  assigneeTokens.length === 1 &&
+                  assigneeTokens[0] === String(currentAssigneeId)
+                ) {
+                  onChange({ assigneeId: "" });
+                  return;
+                }
                 onChange({
-                  assigneeId: isMineActive ? "" : "me",
-                })
-              }
+                  assigneeId: toggleCsvToken(values.assigneeId, "me"),
+                });
+              }}
               className={`pressable inline-flex h-8.5 items-center gap-1.5 rounded-[8px] border px-2.5 text-xs font-medium ${
                 isMineActive
                   ? "border-[#1649FF] bg-[#EEF2FF] text-[#1649FF]"
@@ -163,87 +169,21 @@ export function DeliveryFilters({
               }`}
             >
               <UserCheck className="h-3.5 w-3.5" />
-              Minhas entregas
+              <span>Minhas entregas</span>
             </button>
           )}
 
-          {isAnalyst && (
-            <select
-              aria-label="Filtrar por cliente"
-              value={values.clientId}
-              onChange={(e) => onChange({ clientId: e.target.value })}
-              className="h-8.5 max-w-[180px] rounded-[8px] border border-[#E5E8EC] bg-white px-2.5 text-xs text-[#404555] focus:border-[#1649FF] focus:outline-none"
-            >
-              <option value="">Todos os clientes</option>
-              {(metadata?.clients || []).map((client) => (
-                <option key={client.id} value={String(client.id)}>
-                  {client.name}
-                </option>
-              ))}
-            </select>
+          {layoutMode === "board" && (
+            <ScopeFilterPopoverButton
+              role={role}
+              currentAssigneeId={currentAssigneeId}
+              metadata={metadata}
+              values={values}
+              onChange={onChange}
+              onReset={onReset}
+              activeCount={pills.length}
+            />
           )}
-
-          {isAnalyst && (
-            <select
-              aria-label="Filtrar por squad"
-              value={values.squadId}
-              onChange={(e) => onChange({ squadId: e.target.value })}
-              className="h-8.5 rounded-[8px] border border-[#E5E8EC] bg-white px-2.5 text-xs text-[#404555] focus:border-[#1649FF] focus:outline-none"
-            >
-              <option value="">Todas as squads</option>
-              {(metadata?.squads || []).map((squad) => (
-                <option key={squad.id} value={String(squad.id)}>
-                  {squad.name}
-                </option>
-              ))}
-              <option value="none">Sem squad</option>
-            </select>
-          )}
-
-          {isAnalyst && (
-            <select
-              aria-label="Filtrar por responsável"
-              value={resolvedSelectAssigneeValue}
-              onChange={(e) => onChange({ assigneeId: e.target.value })}
-              className="h-8.5 max-w-[170px] rounded-[8px] border border-[#E5E8EC] bg-white px-2.5 text-xs text-[#404555] focus:border-[#1649FF] focus:outline-none"
-            >
-              <option value="">Todos os analistas</option>
-              {(metadata?.assignees || []).map((assignee) => (
-                <option key={assignee.id} value={String(assignee.id)}>
-                  {assignee.name}
-                  {!assignee.is_active ? " (Inativo)" : ""}
-                </option>
-              ))}
-            </select>
-          )}
-
-          <select
-            aria-label="Filtrar por tipo de entrega"
-            value={values.deliveryType}
-            onChange={(e) => onChange({ deliveryType: e.target.value })}
-            className="h-8.5 rounded-[8px] border border-[#E5E8EC] bg-white px-2.5 text-xs text-[#404555] focus:border-[#1649FF] focus:outline-none"
-          >
-            <option value="">Todos os tipos</option>
-            {(metadata?.delivery_types || []).map((dt) => (
-              <option key={dt.key} value={dt.key}>
-                {dt.label_pt}
-              </option>
-            ))}
-          </select>
-
-          <select
-            aria-label="Filtrar por etapa"
-            value={values.status}
-            onChange={(e) => onChange({ status: e.target.value })}
-            className="h-8.5 rounded-[8px] border border-[#E5E8EC] bg-white px-2.5 text-xs text-[#404555] focus:border-[#1649FF] focus:outline-none"
-          >
-            <option value="">Todas as etapas</option>
-            {(metadata?.statuses || []).map((st) => (
-              <option key={st.key} value={st.key}>
-                {st.label_pt}
-              </option>
-            ))}
-          </select>
 
           {hasActiveFilters && (
             <button
@@ -252,7 +192,7 @@ export function DeliveryFilters({
               className="pressable inline-flex h-8.5 items-center gap-1 rounded-[8px] px-2.5 text-xs font-medium text-[#687082] hover:bg-white hover:text-[#23292E]"
             >
               <RotateCcw className="h-3.5 w-3.5" />
-              Limpar
+              <span>Limpar</span>
             </button>
           )}
         </div>
@@ -267,6 +207,12 @@ export function DeliveryFilters({
               >
                 <SlidersHorizontal className="h-3.5 w-3.5 text-[#687082]" />
                 <span>Colunas</span>
+                {hiddenFilteredCount > 0 && (
+                  <span
+                    title={`${hiddenFilteredCount} coluna(s) oculta(s) com filtro ativo`}
+                    className="h-1.5 w-1.5 rounded-full bg-[#1649FF]"
+                  />
+                )}
               </button>
 
               {columnsOpen && (
@@ -275,7 +221,7 @@ export function DeliveryFilters({
                     className="fixed inset-0 z-20"
                     onClick={() => setColumnsOpen(false)}
                   />
-                  <div className="modal-panel absolute right-0 z-30 mt-1.5 w-52 rounded-[10px] border border-[#E5E8EC] bg-white p-1.5 shadow-[0_12px_32px_rgba(14,14,16,0.12)]">
+                  <div className="column-popover absolute right-0 z-30 mt-1.5 w-56 rounded-[10px] border border-[#E5E8EC] bg-white p-1.5 shadow-[0_12px_32px_rgba(14,14,16,0.12)]">
                     <p className="px-2 py-1 text-[11px] font-medium text-[#8B93A4]">
                       Colunas visíveis
                     </p>
@@ -283,6 +229,7 @@ export function DeliveryFilters({
                       (col) => !col.analystOnly || isAnalyst
                     ).map((col) => {
                       const checked = visibleColumns.includes(col.key);
+                      const colFiltered = isColumnFiltered(col.key, values);
                       return (
                         <button
                           key={col.key}
@@ -290,7 +237,15 @@ export function DeliveryFilters({
                           onClick={() => onToggleColumn(col.key)}
                           className="flex w-full items-center justify-between rounded-[6px] px-2 py-1.5 text-left text-xs text-[#23292E] hover:bg-[#F6F8F9]"
                         >
-                          <span>{col.label}</span>
+                          <span className="inline-flex items-center gap-1.5">
+                            <span>{col.label}</span>
+                            {colFiltered && (
+                              <span
+                                title="Filtro ativo nesta coluna"
+                                className="h-1.5 w-1.5 rounded-full bg-[#1649FF]"
+                              />
+                            )}
+                          </span>
                           {checked && (
                             <Check className="h-3.5 w-3.5 text-[#1649FF]" />
                           )}
@@ -318,7 +273,7 @@ export function DeliveryFilters({
               }`}
             >
               <Table2 className="h-3.5 w-3.5" />
-              Tabela
+              <span>Tabela</span>
             </button>
             <button
               type="button"
@@ -330,36 +285,13 @@ export function DeliveryFilters({
               }`}
             >
               <Kanban className="h-3.5 w-3.5" />
-              Quadro
+              <span>Quadro</span>
             </button>
           </div>
         </div>
       </div>
 
-      {contextualChips.length > 0 && (
-        <div className="flex flex-wrap items-center gap-2">
-          {contextualChips.map((chip) => (
-            <span
-              key={chip.id}
-              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium ${
-                chip.tone === "warning"
-                  ? "border-amber-200 bg-amber-50/80 text-amber-900"
-                  : "border-[#CDD9FF] bg-[#EEF2FF] text-[#1649FF]"
-              }`}
-            >
-              <span>{chip.label}</span>
-              <button
-                type="button"
-                onClick={chip.onClear}
-                aria-label={`Remover filtro ${chip.label}`}
-                className="rounded-full p-0.5 hover:bg-black/10"
-              >
-                <X className="h-3 w-3" />
-              </button>
-            </span>
-          ))}
-        </div>
-      )}
+      <ActiveFilterPills pills={pills} />
     </div>
   );
 }

@@ -51,7 +51,18 @@ export type DeliverySortBy =
   | "client"
   | "status"
   | "revisions"
-  | "id";
+  | "id"
+  | "title"
+  | "type"
+  | "owner";
+
+export type DashboardClientSortBy =
+  | "default"
+  | "client_name"
+  | "open_deliveries"
+  | "currently_overdue"
+  | "awaiting_client_action"
+  | "on_time_rate_pct";
 
 export type SortDirection = "asc" | "desc";
 
@@ -220,12 +231,26 @@ export interface DashboardSummaryResponse {
 export interface DashboardSummaryQuery {
   reference_date?: string;
   client_id?: number | null;
+  client_ids?: string;
   squad_id?: number | null;
+  squad_ids?: string;
   unassigned_squad_only?: boolean;
   assignee_id?: number | null;
+  assignee_ids?: string;
   delivery_type?: string;
   status?: string;
   requested_month?: string;
+  requested_from?: string;
+  requested_to?: string;
+  due_from?: string;
+  due_to?: string;
+  revisions_min?: number | null;
+  revisions_max?: number | null;
+  id_min?: number | null;
+  id_max?: number | null;
+  id_search?: string;
+  title_search?: string;
+  has_delivery_url?: boolean | null;
   quality_flag?: string;
   search?: string;
 }
@@ -233,6 +258,18 @@ export interface DashboardSummaryQuery {
 export interface DashboardClientsQuery extends DashboardSummaryQuery {
   page?: number;
   page_size?: number;
+  table_client_ids?: string;
+  table_client_search?: string;
+  open_min?: number | null;
+  open_max?: number | null;
+  overdue_min?: number | null;
+  overdue_max?: number | null;
+  awaiting_min?: number | null;
+  awaiting_max?: number | null;
+  ontime_min?: number | null;
+  ontime_max?: number | null;
+  sort_by?: DashboardClientSortBy;
+  sort_dir?: SortDirection;
 }
 
 export interface PaginatedClientSummariesResponse {
@@ -307,12 +344,26 @@ export interface DeliveryListQuery {
   page_size?: number;
   search?: string;
   client_id?: number | null;
+  client_ids?: string;
   squad_id?: number | null;
+  squad_ids?: string;
   unassigned_squad_only?: boolean;
   assignee_id?: number | null;
+  assignee_ids?: string;
   delivery_type?: string;
   status?: string;
   requested_month?: string;
+  requested_from?: string;
+  requested_to?: string;
+  due_from?: string;
+  due_to?: string;
+  revisions_min?: number | null;
+  revisions_max?: number | null;
+  id_min?: number | null;
+  id_max?: number | null;
+  id_search?: string;
+  title_search?: string;
+  has_delivery_url?: boolean | null;
   overdue_only?: boolean;
   on_track_only?: boolean;
   delivered_late_only?: boolean;

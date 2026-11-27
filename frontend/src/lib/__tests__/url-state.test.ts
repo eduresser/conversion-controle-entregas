@@ -7,11 +7,14 @@ import {
 } from "../lazy-list";
 import type { DeliveryItem, DeliveryStatus, UserProfile } from "../types";
 import {
+  buildDeliveriesQueryFromFilters,
   buildLoginRedirectUrl,
   parseWorkspaceUrlState,
   resolveAssigneeFilterId,
+  resolveAssigneeTokensForApi,
   sanitizeInternalPath,
   serializeWorkspaceUrl,
+  toggleCsvToken,
 } from "../url-state";
 
 const ANALYST_USER: UserProfile = {
@@ -249,4 +252,57 @@ test("resolveKanbanDrawerSelection isolates navigation to the active column and 
   const hiddenCancelled = resolveKanbanDrawerSelection(columns, visible, 51, null);
   assert.equal(hiddenCancelled.activeStatus, "cancelled");
   assert.deepEqual(hiddenCancelled.orderedIds, [51]);
+});
+
+test("multi-column Excel filters serialize cleanly, map to API queries, and sanitize agency fields for clients", () => {
+  const raw = new URLSearchParams(
+    "client=2,5,2,invalid&squad=1,none&assignee=me,14,inactive&type=content,analysis,bogus&status=in_production,pending_approval&req_from=2026-09-01&due_to=2026-10-31&rev_min=0&rev_max=3&id_min=10&title=SEO&has_url=yes&sort=owner&dir=desc"
+  );
+
+  const analystState = parseWorkspaceUrlState(raw, ANALYST_USER);
+  assert.equal(analystState.filters.clientId, "2,5");
+  assert.equal(analystState.filters.squadId, "1,none");
+  assert.equal(analystState.filters.assigneeId, "me,14,inactive");
+  assert.equal(analystState.filters.deliveryType, "content,analysis");
+  assert.equal(analystState.filters.status, "in_production,pending_approval");
+  assert.equal(analystState.filters.requestedFrom, "2026-09-01");
+  assert.equal(analystState.filters.dueTo, "2026-10-31");
+  assert.equal(analystState.filters.revisionsMin, "0");
+  assert.equal(analystState.filters.revisionsMax, "3");
+  assert.equal(analystState.filters.idMin, "10");
+  assert.equal(analystState.filters.titleSearch, "SEO");
+  assert.equal(analystState.filters.hasDeliveryUrl, "yes");
+  assert.equal(analystState.sortBy, "owner");
+  assert.equal(analystState.sortDir, "desc");
+
+  assert.equal(
+    resolveAssigneeTokensForApi(analystState.filters.assigneeId, ANALYST_USER),
+    "7,14,inactive"
+  );
+
+  const apiQuery = buildDeliveriesQueryFromFilters(
+    analystState.filters,
+    ANALYST_USER,
+    analystState.sortBy,
+    analystState.sortDir,
+    "2026-10-31"
+  );
+  assert.equal(apiQuery.client_ids, "2,5");
+  assert.equal(apiQuery.squad_ids, "1,none");
+  assert.equal(apiQuery.assignee_ids, "7,14,inactive");
+  assert.equal(apiQuery.revisions_min, 0);
+  assert.equal(apiQuery.revisions_max, 3);
+  assert.equal(apiQuery.has_delivery_url, true);
+
+  const clientState = parseWorkspaceUrlState(raw, CLIENT_USER);
+  assert.equal(clientState.filters.clientId, "");
+  assert.equal(clientState.filters.squadId, "");
+  assert.equal(clientState.filters.assigneeId, "");
+  assert.equal(clientState.sortBy, "priority");
+  assert.equal(clientState.sortDir, "asc");
+  assert.equal(clientState.filters.deliveryType, "content,analysis");
+  assert.equal(clientState.filters.revisionsMin, "0");
+
+  assert.equal(toggleCsvToken("2,5", "5"), "2");
+  assert.equal(toggleCsvToken("2", "5"), "2,5");
 });

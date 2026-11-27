@@ -24,6 +24,7 @@ import type {
   UserRole,
 } from "@/lib/types";
 import { useInfiniteScroll } from "@/lib/use-infinite-scroll";
+import { splitCsvTokens } from "@/lib/url-state";
 
 const KANBAN_BATCH_SIZE = 20;
 
@@ -96,8 +97,11 @@ function isStatusCompatibleWithQuery(
   statusKey: DeliveryStatus,
   query: Omit<DeliveryListQuery, "page" | "page_size">
 ): boolean {
-  if (query.status && query.status !== statusKey) {
-    return false;
+  if (query.status) {
+    const allowed = splitCsvTokens(query.status);
+    if (allowed.length > 0 && !allowed.includes(statusKey)) {
+      return false;
+    }
   }
   const isTerminal = statusKey === "approved" || statusKey === "cancelled";
   if (
@@ -352,8 +356,8 @@ export function KanbanBoard({
   onError,
 }: KanbanBoardProps) {
   const isAnalyst = role === "analyst";
-  const [showCancelled, setShowCancelled] = useState(
-    baseQuery.status === "cancelled"
+  const [showCancelled, setShowCancelled] = useState(() =>
+    splitCsvTokens(baseQuery.status).includes("cancelled")
   );
   const [columnsState, setColumnsState] = useState<
     Record<DeliveryStatus, ColumnState>
@@ -378,7 +382,7 @@ export function KanbanBoard({
   const prevRefreshTickRef = useRef<number>(refreshTick);
 
   useEffect(() => {
-    if (baseQuery.status === "cancelled") {
+    if (splitCsvTokens(baseQuery.status).includes("cancelled")) {
       setShowCancelled(true);
     }
   }, [baseQuery.status]);

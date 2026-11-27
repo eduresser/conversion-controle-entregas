@@ -132,6 +132,22 @@
   }
 }
 
+.column-popover {
+  opacity: 1;
+  transform: scale(1);
+  transform-origin: var(--popover-origin, top left);
+  transition:
+    opacity 160ms var(--ease-out-strong),
+    transform 160ms var(--ease-out-strong);
+}
+
+@starting-style {
+  .column-popover {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+}
+
 * {
   scrollbar-width: thin;
   scrollbar-color: #cfd5de transparent;
@@ -155,7 +171,8 @@
   .pressable,
   .drawer-panel,
   .drawer-backdrop,
-  .modal-panel {
+  .modal-panel,
+  .column-popover {
     transition: opacity 120ms ease !important;
     transform: none !important;
   }

@@ -174,12 +174,29 @@ export const api = {
     const qs = buildQueryString({
       reference_date: params.reference_date,
       client_id: params.client_id,
+      client_ids: params.client_ids,
       squad_id: params.squad_id,
+      squad_ids: params.squad_ids,
       unassigned_squad_only: params.unassigned_squad_only,
       assignee_id: params.assignee_id,
+      assignee_ids: params.assignee_ids,
       delivery_type: params.delivery_type,
       status: params.status,
       requested_month: params.requested_month,
+      requested_from: params.requested_from,
+      requested_to: params.requested_to,
+      due_from: params.due_from,
+      due_to: params.due_to,
+      revisions_min: params.revisions_min,
+      revisions_max: params.revisions_max,
+      id_min: params.id_min,
+      id_max: params.id_max,
+      id_search: params.id_search,
+      title_search: params.title_search,
+      has_delivery_url:
+        params.has_delivery_url !== undefined && params.has_delivery_url !== null
+          ? String(params.has_delivery_url)
+          : undefined,
       quality_flag: params.quality_flag,
       search: params.search,
     });
@@ -197,14 +214,49 @@ export const api = {
       page_size: params.page_size ?? 10,
       reference_date: params.reference_date,
       client_id: params.client_id,
+      client_ids: params.client_ids,
       squad_id: params.squad_id,
+      squad_ids: params.squad_ids,
       unassigned_squad_only: params.unassigned_squad_only,
       assignee_id: params.assignee_id,
+      assignee_ids: params.assignee_ids,
       delivery_type: params.delivery_type,
       status: params.status,
       requested_month: params.requested_month,
+      requested_from: params.requested_from,
+      requested_to: params.requested_to,
+      due_from: params.due_from,
+      due_to: params.due_to,
+      revisions_min: params.revisions_min,
+      revisions_max: params.revisions_max,
+      id_min: params.id_min,
+      id_max: params.id_max,
+      id_search: params.id_search,
+      title_search: params.title_search,
+      has_delivery_url:
+        params.has_delivery_url !== undefined && params.has_delivery_url !== null
+          ? String(params.has_delivery_url)
+          : undefined,
       quality_flag: params.quality_flag,
       search: params.search,
+      table_client_ids: params.table_client_ids,
+      table_client_search: params.table_client_search,
+      open_min: params.open_min,
+      open_max: params.open_max,
+      overdue_min: params.overdue_min,
+      overdue_max: params.overdue_max,
+      awaiting_min: params.awaiting_min,
+      awaiting_max: params.awaiting_max,
+      ontime_min: params.ontime_min,
+      ontime_max: params.ontime_max,
+      sort_by:
+        params.sort_by && params.sort_by !== "default"
+          ? params.sort_by
+          : undefined,
+      sort_dir:
+        params.sort_by && params.sort_by !== "default"
+          ? params.sort_dir
+          : undefined,
     });
     return requestJson<PaginatedClientSummariesResponse>(
       `/api/dashboard/clients${qs}`,
@@ -221,12 +273,29 @@ export const api = {
       page_size: query.page_size ?? 25,
       search: query.search,
       client_id: query.client_id,
+      client_ids: query.client_ids,
       squad_id: query.squad_id,
+      squad_ids: query.squad_ids,
       unassigned_squad_only: query.unassigned_squad_only,
       assignee_id: query.assignee_id,
+      assignee_ids: query.assignee_ids,
       delivery_type: query.delivery_type,
       status: query.status,
       requested_month: query.requested_month,
+      requested_from: query.requested_from,
+      requested_to: query.requested_to,
+      due_from: query.due_from,
+      due_to: query.due_to,
+      revisions_min: query.revisions_min,
+      revisions_max: query.revisions_max,
+      id_min: query.id_min,
+      id_max: query.id_max,
+      id_search: query.id_search,
+      title_search: query.title_search,
+      has_delivery_url:
+        query.has_delivery_url !== undefined && query.has_delivery_url !== null
+          ? String(query.has_delivery_url)
+          : undefined,
       overdue_only: query.overdue_only,
       on_track_only: query.on_track_only,
       delivered_late_only: query.delivered_late_only,

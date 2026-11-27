@@ -91,7 +91,6 @@ function createEmptyBuckets(): Record<SectionKey, QueueBucket> {
 
 interface CollapsibleActionSectionProps {
   id: SectionKey;
-  stepNumber: number;
   title: string;
   subtitle: string;
   count: number;
@@ -108,7 +107,6 @@ interface CollapsibleActionSectionProps {
 
 function CollapsibleActionSection({
   id,
-  stepNumber,
   title,
   subtitle,
   count,
@@ -165,9 +163,6 @@ function CollapsibleActionSection({
           </span>
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center rounded bg-[#F1F3F6] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#687082] tabular-nums">
-                ETAPA {stepNumber}
-              </span>
               <h2 className="font-display text-sm font-semibold text-[#23292E]">
                 {title}
               </h2>
@@ -727,7 +722,6 @@ export function ActionInboxView({
         {clientPlanningBucket.total > 0 && (
           <CollapsibleActionSection
             id="client-planning"
-            stepNumber={1}
             title="Planejamentos aguardando validação"
             subtitle="Pautas e escopos iniciais que precisam do seu de acordo para liberar o início da produção."
             count={clientPlanningBucket.total}
@@ -828,7 +822,6 @@ export function ActionInboxView({
         {clientFinalBucket.total > 0 && (
           <CollapsibleActionSection
             id="client-final"
-            stepNumber={2}
             title="Entregas prontas para aprovação final"
             subtitle="Entregáveis concluídos aguardando sua aprovação final ou pedido de ajuste."
             count={clientFinalBucket.total}
@@ -992,7 +985,6 @@ export function ActionInboxView({
       {orphanBucket.total > 0 && (
         <CollapsibleActionSection
           id="analyst-orphans"
-          stepNumber={1}
           title="Alocar responsável ativo"
           subtitle="Entregas abertas sem analista alocado ou vinculadas a profissional desligado."
           count={orphanBucket.total}
@@ -1150,7 +1142,6 @@ export function ActionInboxView({
       {planningChangesBucket.total > 0 && (
         <CollapsibleActionSection
           id="analyst-planning-changes"
-          stepNumber={2}
           title="Ajustar planejamentos devolvidos"
           subtitle="Pautas e escopos devolvidos pelo cliente aguardando ajuste e reenvio para liberar a produção."
           count={planningChangesBucket.total}
@@ -1259,7 +1250,6 @@ export function ActionInboxView({
       {productionBucket.total > 0 && (
         <CollapsibleActionSection
           id="analyst-production"
-          stepNumber={3}
           title="Produzir e enviar entregas"
           subtitle="Demandas em execução prontas para conclusão e envio ao cliente, ordenadas pelos prazos mais críticos."
           count={productionBucket.total}
@@ -1376,7 +1366,6 @@ export function ActionInboxView({
       {finalChangesBucket.total > 0 && (
         <CollapsibleActionSection
           id="analyst-final-changes"
-          stepNumber={4}
           title="Revisar entregáveis finais devolvidos"
           subtitle="Entregas finais avaliadas com pedido de ajuste pelo cliente aguardando revisão e novo envio."
           count={finalChangesBucket.total}

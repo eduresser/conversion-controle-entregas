@@ -7,6 +7,7 @@ import type {
   DashboardSummaryResponse,
   DeliveryCreateRequest,
   DeliveryDetail,
+  DeliveryLifecycleActionRequest,
   DeliveryListQuery,
   DeliveryReassignRequest,
   DeliverySubmitRequest,
@@ -196,6 +197,7 @@ export const api = {
       delivery_type: query.delivery_type,
       status: query.status,
       overdue_only: query.overdue_only,
+      on_track_only: query.on_track_only,
       delivered_late_only: query.delivered_late_only,
       awaiting_client_only: query.awaiting_client_only,
       needs_reassignment_only: query.needs_reassignment_only,
@@ -336,6 +338,40 @@ export const api = {
     const qs = buildQueryString({ reference_date: referenceDate });
     return requestJson<DeliveryDetail>(
       `/api/deliveries/${deliveryId}/final-decision${qs}`,
+      {
+        method: "POST",
+        token,
+        body: payload,
+      }
+    );
+  },
+
+  cancelDelivery(
+    token: string,
+    deliveryId: number,
+    payload: DeliveryLifecycleActionRequest,
+    referenceDate?: string
+  ): Promise<ApiResult<DeliveryDetail>> {
+    const qs = buildQueryString({ reference_date: referenceDate });
+    return requestJson<DeliveryDetail>(
+      `/api/deliveries/${deliveryId}/cancel${qs}`,
+      {
+        method: "POST",
+        token,
+        body: payload,
+      }
+    );
+  },
+
+  reopenDelivery(
+    token: string,
+    deliveryId: number,
+    payload: DeliveryLifecycleActionRequest,
+    referenceDate?: string
+  ): Promise<ApiResult<DeliveryDetail>> {
+    const qs = buildQueryString({ reference_date: referenceDate });
+    return requestJson<DeliveryDetail>(
+      `/api/deliveries/${deliveryId}/reopen${qs}`,
       {
         method: "POST",
         token,

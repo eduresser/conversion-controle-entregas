@@ -136,15 +136,15 @@ export function KpiCards({
               ),
           },
           {
-            id: "client-production",
-            label: "Em produção",
+            id: "client-on-track",
+            label: "Em andamento no prazo",
             value: summary.on_track_open,
-            sublabel: "Dentro do prazo combinado",
-            active: activeStatusFilter === "in_production",
+            sublabel: "Abertas dentro da data prevista",
+            active: activeQuickFilter === "on_track",
             tone: "neutral",
             onClick: () =>
-              onSelectStatusFilter(
-                activeStatusFilter === "in_production" ? "" : "in_production"
+              onSelectQuickFilter(
+                activeQuickFilter === "on_track" ? "all" : "on_track"
               ),
           },
           {

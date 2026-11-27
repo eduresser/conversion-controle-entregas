@@ -3,12 +3,16 @@
 import React, { useEffect, useState } from "react";
 import {
   AlertCircle,
+  Ban,
   Check,
   ChevronDown,
   ChevronUp,
   ExternalLink,
+  FileCheck2,
   Link2,
+  RotateCcw,
   Send,
+  ShieldAlert,
   SlidersHorizontal,
   UserPlus,
 } from "lucide-react";
@@ -17,7 +21,6 @@ import { STATUS_LABELS, getTodayIsoDate } from "@/lib/labels";
 import type {
   ApprovalDecision,
   DeliveryDetail,
-  DeliveryStatus,
   MetadataResponse,
   UserRole,
 } from "@/lib/types";
@@ -48,12 +51,21 @@ export function ApprovalPanel({
   const [selectedDecision, setSelectedDecision] =
     useState<ApprovalDecision>("approve");
   const [decisionComment, setDecisionComment] = useState("");
+  const [analystProxyOpen, setAnalystProxyOpen] = useState(false);
 
+  const [noFileNeeded, setNoFileNeeded] = useState(
+    Boolean(!delivery.delivery_url && delivery.delivery_reference)
+  );
   const [submitUrl, setSubmitUrl] = useState(delivery.delivery_url || "");
+  const [submitReference, setSubmitReference] = useState(
+    delivery.delivery_reference || ""
+  );
   const [submitDate, setSubmitDate] = useState(
     delivery.delivered_date || getTodayIsoDate()
   );
   const [submitComment, setSubmitComment] = useState("");
+
+  const [updateLinkOpen, setUpdateLinkOpen] = useState(false);
 
   const [resubmitDueDate, setResubmitDueDate] = useState(
     delivery.due_date || ""
@@ -73,19 +85,29 @@ export function ApprovalPanel({
   const [editSquadId, setEditSquadId] = useState(
     delivery.squad_id ? String(delivery.squad_id) : ""
   );
-  const [editUrl, setEditUrl] = useState(delivery.delivery_url || "");
-  const [editStatus, setEditStatus] = useState<DeliveryStatus>(delivery.status);
   const [editNotes, setEditNotes] = useState(delivery.notes || "");
   const [editComment, setEditComment] = useState("");
+
+  const [cancelOpen, setCancelOpen] = useState(false);
+  const [cancelReason, setCancelReason] = useState("");
+
+  const [reopenOpen, setReopenOpen] = useState(false);
+  const [reopenReason, setReopenReason] = useState("");
 
   useEffect(() => {
     setErrorMsg(null);
     setSuccessMsg(null);
     setSelectedDecision("approve");
     setDecisionComment("");
+    setAnalystProxyOpen(false);
+    setNoFileNeeded(
+      Boolean(!delivery.delivery_url && delivery.delivery_reference)
+    );
     setSubmitUrl(delivery.delivery_url || "");
+    setSubmitReference(delivery.delivery_reference || "");
     setSubmitDate(delivery.delivered_date || getTodayIsoDate());
     setSubmitComment("");
+    setUpdateLinkOpen(false);
     setResubmitDueDate(delivery.due_date || "");
     setResubmitComment("");
     setQuickAssigneeId("");
@@ -97,21 +119,26 @@ export function ApprovalPanel({
         : ""
     );
     setEditSquadId(delivery.squad_id ? String(delivery.squad_id) : "");
-    setEditUrl(delivery.delivery_url || "");
-    setEditStatus(delivery.status);
     setEditNotes(delivery.notes || "");
     setEditComment("");
+    setCancelOpen(false);
+    setCancelReason("");
+    setReopenOpen(false);
+    setReopenReason("");
   }, [delivery]);
 
   const activeAssignees = (metadata?.assignees || []).filter(
     (item) => item.is_active
   );
 
-  const canDecidePlanning =
+  const isTerminal =
+    delivery.status === "approved" || delivery.status === "cancelled";
+
+  const awaitingPlanningDecision =
     delivery.planning_approval_status !== "not_applicable" &&
     delivery.status === "pending_planning";
 
-  const canDecideFinal = delivery.status === "pending_approval";
+  const awaitingFinalDecision = delivery.status === "pending_approval";
 
   const canResubmitPlanning =
     isAnalyst &&
@@ -132,6 +159,14 @@ export function ApprovalPanel({
   ) => {
     event.preventDefault();
     const trimmed = decisionComment.trim();
+
+    if (isAnalyst && !trimmed) {
+      setErrorMsg(
+        "Informe a justificativa do registro em nome do cliente (ex.: validado em reunião ou e-mail)."
+      );
+      return;
+    }
+
     if (selectedDecision !== "approve" && !trimmed) {
       setErrorMsg(
         "Informe um comentário explicando as ressalvas ou ajustes solicitados."
@@ -160,7 +195,8 @@ export function ApprovalPanel({
     }
 
     setDecisionComment("");
-    setSuccessMsg("Decisão registrada.");
+    setAnalystProxyOpen(false);
+    setSuccessMsg("Decisão registrada e etapa atualizada.");
     onUpdated(res.data);
   };
 
@@ -189,13 +225,28 @@ export function ApprovalPanel({
 
   const handleSubmitDeliverable = async (event: React.FormEvent) => {
     event.preventDefault();
+    const cleanedUrl = submitUrl.trim();
+    const cleanedRef = submitReference.trim();
+
+    if (!noFileNeeded && !cleanedUrl) {
+      setErrorMsg("Informe o link do entregável ou marque que não há arquivo externo.");
+      return;
+    }
+    if (noFileNeeded && cleanedRef.length < 3) {
+      setErrorMsg(
+        "Descreva onde ou como a entrega sem arquivo foi realizada (ex.: aplicado direto no CMS)."
+      );
+      return;
+    }
+
     setBusy(true);
     setErrorMsg(null);
     const res = await api.submitDelivery(
       token,
       delivery.id,
       {
-        delivery_url: submitUrl.trim(),
+        delivery_url: noFileNeeded ? null : cleanedUrl,
+        delivery_reference: noFileNeeded ? cleanedRef : null,
         delivered_date: submitDate || null,
         comment: submitComment.trim() || null,
       },
@@ -210,8 +261,47 @@ export function ApprovalPanel({
     onUpdated(res.data);
   };
 
+  const handleUpdateSubmittedReference = async (event: React.FormEvent) => {
+    event.preventDefault();
+    const cleanedUrl = submitUrl.trim();
+    const cleanedRef = submitReference.trim();
+    if (!noFileNeeded && !cleanedUrl) {
+      setErrorMsg("Informe a URL atualizada do entregável.");
+      return;
+    }
+    if (noFileNeeded && cleanedRef.length < 3) {
+      setErrorMsg("Descreva a referência atualizada da entrega sem arquivo.");
+      return;
+    }
+
+    setBusy(true);
+    setErrorMsg(null);
+    const res = await api.updateDelivery(
+      token,
+      delivery.id,
+      {
+        delivery_url: noFileNeeded ? null : cleanedUrl,
+        delivery_reference: noFileNeeded ? cleanedRef : null,
+        comment: "Referência do entregável atualizada.",
+      },
+      referenceDate
+    );
+    setBusy(false);
+    if (!res.ok) {
+      setErrorMsg(res.error);
+      return;
+    }
+    setUpdateLinkOpen(false);
+    setSuccessMsg("Referência do entregável atualizada.");
+    onUpdated(res.data);
+  };
+
   const handleResubmitPlanning = async (event: React.FormEvent) => {
     event.preventDefault();
+    if (resubmitComment.trim().length < 3) {
+      setErrorMsg("Descreva o que foi ajustado no planejamento antes de reenviar.");
+      return;
+    }
     setBusy(true);
     setErrorMsg(null);
     const res = await api.resubmitPlanning(
@@ -219,7 +309,7 @@ export function ApprovalPanel({
       delivery.id,
       {
         due_date: resubmitDueDate || null,
-        comment: resubmitComment.trim() || null,
+        comment: resubmitComment.trim(),
       },
       referenceDate
     );
@@ -244,8 +334,6 @@ export function ApprovalPanel({
         due_date: editDueDate || null,
         assignee_id: editAssigneeId ? Number(editAssigneeId) : null,
         squad_id: editSquadId ? Number(editSquadId) : null,
-        delivery_url: editUrl.trim() || null,
-        status: editStatus,
         notes: editNotes.trim() || null,
         comment: editComment.trim() || null,
       },
@@ -257,32 +345,251 @@ export function ApprovalPanel({
       return;
     }
     setEditOpen(false);
-    setSuccessMsg("Propriedades atualizadas.");
+    setSuccessMsg("Cadastro da entrega atualizado.");
     onUpdated(res.data);
   };
 
+  const handleCancelDelivery = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (cancelReason.trim().length < 3) {
+      setErrorMsg("Informe o motivo do cancelamento.");
+      return;
+    }
+    setBusy(true);
+    setErrorMsg(null);
+    const res = await api.cancelDelivery(
+      token,
+      delivery.id,
+      { comment: cancelReason.trim() },
+      referenceDate
+    );
+    setBusy(false);
+    if (!res.ok) {
+      setErrorMsg(res.error);
+      return;
+    }
+    setCancelOpen(false);
+    setSuccessMsg("Entrega cancelada.");
+    onUpdated(res.data);
+  };
+
+  const handleReopenDelivery = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (reopenReason.trim().length < 3) {
+      setErrorMsg("Informe a justificativa para reabrir a entrega.");
+      return;
+    }
+    setBusy(true);
+    setErrorMsg(null);
+    const res = await api.reopenDelivery(
+      token,
+      delivery.id,
+      { comment: reopenReason.trim() },
+      referenceDate
+    );
+    setBusy(false);
+    if (!res.ok) {
+      setErrorMsg(res.error);
+      return;
+    }
+    setReopenOpen(false);
+    setSuccessMsg("Entrega reaberta.");
+    onUpdated(res.data);
+  };
+
+  const renderDecisionForm = (stage: "planning" | "final", isProxy: boolean) => (
+    <form
+      onSubmit={(e) => void handleDecisionSubmit(stage, e)}
+      className={
+        isProxy
+          ? "space-y-3 border-t border-[#E5E8EC] p-4"
+          : "rounded-[10px] border border-[#E5E8EC] bg-white p-4"
+      }
+    >
+      {!isProxy && (
+        <div>
+          <h3 className="font-display text-sm font-semibold text-[#23292E]">
+            {stage === "planning"
+              ? "Decisão de planejamento"
+              : "Decisão da entrega final"}
+          </h3>
+          <p className="mt-0.5 text-xs text-[#687082]">
+            {stage === "planning"
+              ? "Valide a pauta/escopo para liberar o início da produção."
+              : "Revise o entregável e registre sua aprovação ou pedido de ajuste."}
+          </p>
+        </div>
+      )}
+
+      {isProxy && (
+        <p className="text-xs text-[#687082]">
+          Exceção operacional: registre o retorno formalizado pelo cliente fora
+          da plataforma (reunião, ata ou e-mail). A justificativa fica gravada no
+          histórico.
+        </p>
+      )}
+
+      <div className="mt-3 grid grid-cols-3 gap-1.5">
+        {(
+          [
+            { key: "approve", label: "Aprovar" },
+            { key: "approve_with_caveats", label: "Com ressalvas" },
+            { key: "request_changes", label: "Pedir ajuste" },
+          ] as const
+        ).map((opt) => {
+          const active = selectedDecision === opt.key;
+          return (
+            <button
+              key={opt.key}
+              type="button"
+              onClick={() => setSelectedDecision(opt.key)}
+              className={`pressable rounded-[8px] border px-2.5 py-2 text-xs font-medium ${
+                active
+                  ? opt.key === "request_changes"
+                    ? "border-amber-500 bg-amber-50 text-amber-900"
+                    : "border-[#1649FF] bg-[#EEF2FF] text-[#1649FF]"
+                  : "border-[#E5E8EC] bg-white text-[#404555] hover:bg-[#F9FAFB]"
+              }`}
+            >
+              {opt.label}
+            </button>
+          );
+        })}
+      </div>
+
+      <div className="mt-3">
+        <textarea
+          rows={2}
+          value={decisionComment}
+          onChange={(e) => setDecisionComment(e.target.value)}
+          required={isProxy || selectedDecision !== "approve"}
+          placeholder={
+            isProxy
+              ? "Justificativa obrigatória (ex.: aprovado pelo cliente em reunião semanal de hoje)..."
+              : selectedDecision === "approve"
+                ? "Comentário opcional..."
+                : selectedDecision === "approve_with_caveats"
+                  ? "Descreva as ressalvas para a equipe (obrigatório)..."
+                  : "Explique o que precisa ser ajustado (obrigatório)..."
+          }
+          className="w-full rounded-[8px] border border-[#E5E8EC] px-3 py-2 text-xs text-[#23292E] placeholder:text-[#8B93A4] focus:border-[#1649FF] focus:outline-none"
+        />
+      </div>
+
+      <div className="mt-3 flex justify-end gap-2">
+        {isProxy && (
+          <button
+            type="button"
+            onClick={() => setAnalystProxyOpen(false)}
+            className="rounded-[8px] border border-[#E5E8EC] px-3 py-1.5 text-xs font-medium text-[#404555] hover:bg-[#F6F8F9]"
+          >
+            Cancelar
+          </button>
+        )}
+        <button
+          type="submit"
+          disabled={busy}
+          className="pressable rounded-[8px] bg-[#1649FF] px-4 py-2 text-xs font-semibold text-white hover:bg-[#123CE0] disabled:opacity-50"
+        >
+          {busy ? "Registrando..." : "Confirmar decisão"}
+        </button>
+      </div>
+    </form>
+  );
+
   return (
-    <div className="space-y-4">
+    <div className="space-y-3.5">
       {(delivery.delivery_url || delivery.delivery_reference) && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-[#E5E8EC] bg-white px-4 py-3">
           <div className="flex min-w-0 items-center gap-2 text-xs text-[#404555]">
-            <Link2 className="h-3.5 w-3.5 shrink-0 text-[#687082]" />
+            {delivery.delivery_url ? (
+              <Link2 className="h-3.5 w-3.5 shrink-0 text-[#687082]" />
+            ) : (
+              <FileCheck2 className="h-3.5 w-3.5 shrink-0 text-[#1649FF]" />
+            )}
             <span className="truncate">
-              {delivery.delivery_url || delivery.delivery_reference}
+              {delivery.delivery_url ||
+                `Entrega sem arquivo externo: ${delivery.delivery_reference}`}
             </span>
           </div>
-          {delivery.delivery_url && (
-            <a
-              href={delivery.delivery_url}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex shrink-0 items-center gap-1 rounded-[6px] bg-[#EEF2FF] px-2.5 py-1 text-xs font-semibold text-[#1649FF] hover:bg-[#dfe7ff]"
-            >
-              <span>Abrir arquivo</span>
-              <ExternalLink className="h-3 w-3" />
-            </a>
-          )}
+          <div className="flex items-center gap-2">
+            {isAnalyst && awaitingFinalDecision && (
+              <button
+                type="button"
+                onClick={() => setUpdateLinkOpen((prev) => !prev)}
+                className="text-xs font-medium text-[#687082] hover:text-[#23292E]"
+              >
+                {updateLinkOpen ? "Fechar edição" : "Corrigir"}
+              </button>
+            )}
+            {delivery.delivery_url && (
+              <a
+                href={delivery.delivery_url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex shrink-0 items-center gap-1 rounded-[6px] bg-[#EEF2FF] px-2.5 py-1 text-xs font-semibold text-[#1649FF] hover:bg-[#dfe7ff]"
+              >
+                <span>Abrir arquivo</span>
+                <ExternalLink className="h-3 w-3" />
+              </a>
+            )}
+          </div>
         </div>
+      )}
+
+      {isAnalyst && awaitingFinalDecision && updateLinkOpen && (
+        <form
+          onSubmit={handleUpdateSubmittedReference}
+          className="rounded-[10px] border border-[#E5E8EC] bg-white p-4 space-y-2.5"
+        >
+          <p className="text-xs font-semibold text-[#23292E]">
+            Corrigir link ou referência enviada
+          </p>
+          <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-[#404555] select-none">
+            <input
+              type="checkbox"
+              checked={noFileNeeded}
+              onChange={(e) => setNoFileNeeded(e.target.checked)}
+              className="h-3.5 w-3.5 rounded border-slate-300 accent-[#1649FF]"
+            />
+            <span>Entrega sem arquivo externo</span>
+          </label>
+          {noFileNeeded ? (
+            <input
+              type="text"
+              required
+              value={submitReference}
+              onChange={(e) => setSubmitReference(e.target.value)}
+              placeholder="Ex.: implementado direto no CMS do cliente..."
+              className="h-8.5 w-full rounded-[8px] border border-[#E5E8EC] px-3 text-xs text-[#23292E] focus:border-[#1649FF] focus:outline-none"
+            />
+          ) : (
+            <input
+              type="url"
+              required
+              value={submitUrl}
+              onChange={(e) => setSubmitUrl(e.target.value)}
+              placeholder="https://docs.google.com/..."
+              className="h-8.5 w-full rounded-[8px] border border-[#E5E8EC] px-3 text-xs text-[#23292E] focus:border-[#1649FF] focus:outline-none"
+            />
+          )}
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setUpdateLinkOpen(false)}
+              className="rounded-[8px] border border-[#E5E8EC] px-3 py-1.5 text-xs font-medium text-[#404555]"
+            >
+              Cancelar
+            </button>
+            <button
+              type="submit"
+              disabled={busy}
+              className="pressable rounded-[8px] bg-[#0E0E10] px-3 py-1.5 text-xs font-semibold text-white"
+            >
+              Salvar referência
+            </button>
+          </div>
+        </form>
       )}
 
       {errorMsg && (
@@ -336,82 +643,41 @@ export function ApprovalPanel({
         </form>
       )}
 
-      {(canDecidePlanning || canDecideFinal) && (
-        <form
-          onSubmit={(e) =>
-            void handleDecisionSubmit(
-              canDecidePlanning ? "planning" : "final",
-              e
-            )
-          }
-          className="rounded-[10px] border border-[#E5E8EC] bg-white p-4"
-        >
-          <h3 className="font-display text-sm font-semibold text-[#23292E]">
-            {canDecidePlanning
-              ? "Decisão de planejamento"
-              : "Decisão da entrega final"}
-          </h3>
-          <p className="mt-0.5 text-xs text-[#687082]">
-            {canDecidePlanning
-              ? "Valide a pauta/escopo para liberar o início da produção."
-              : "Revise o arquivo entregue e registre sua aprovação ou pedido de ajuste."}
-          </p>
+      {!isAnalyst &&
+        (awaitingPlanningDecision || awaitingFinalDecision) &&
+        renderDecisionForm(
+          awaitingPlanningDecision ? "planning" : "final",
+          false
+        )}
 
-          <div className="mt-3 grid grid-cols-3 gap-1.5">
-            {(
-              [
-                { key: "approve", label: "Aprovar" },
-                { key: "approve_with_caveats", label: "Com ressalvas" },
-                { key: "request_changes", label: "Pedir ajuste" },
-              ] as const
-            ).map((opt) => {
-              const active = selectedDecision === opt.key;
-              return (
-                <button
-                  key={opt.key}
-                  type="button"
-                  onClick={() => setSelectedDecision(opt.key)}
-                  className={`pressable rounded-[8px] border px-2.5 py-2 text-xs font-medium ${
-                    active
-                      ? opt.key === "request_changes"
-                        ? "border-amber-500 bg-amber-50 text-amber-900"
-                        : "border-[#1649FF] bg-[#EEF2FF] text-[#1649FF]"
-                      : "border-[#E5E8EC] bg-white text-[#404555] hover:bg-[#F9FAFB]"
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="mt-3">
-            <textarea
-              rows={2}
-              value={decisionComment}
-              onChange={(e) => setDecisionComment(e.target.value)}
-              required={selectedDecision !== "approve"}
-              placeholder={
-                selectedDecision === "approve"
-                  ? "Comentário opcional..."
-                  : selectedDecision === "approve_with_caveats"
-                    ? "Descreva as ressalvas para a equipe (obrigatório)..."
-                    : "Explique o que precisa ser ajustado (obrigatório)..."
-              }
-              className="w-full rounded-[8px] border border-[#E5E8EC] px-3 py-2 text-xs text-[#23292E] placeholder:text-[#8B93A4] focus:border-[#1649FF] focus:outline-none"
-            />
-          </div>
-
-          <div className="mt-3 flex justify-end">
+      {isAnalyst && (awaitingPlanningDecision || awaitingFinalDecision) && (
+        <div className="overflow-hidden rounded-[10px] border border-[#E5E8EC] bg-white">
+          <div className="flex flex-wrap items-center justify-between gap-2 bg-[#F9FAFB] px-4 py-3 text-xs">
+            <span className="text-[#404555]">
+              Aguardando retorno do cliente em{" "}
+              <strong className="font-semibold text-[#23292E]">
+                {awaitingPlanningDecision
+                  ? "Planejamento"
+                  : "Aprovação final"}
+              </strong>
+              .
+            </span>
             <button
-              type="submit"
-              disabled={busy}
-              className="pressable rounded-[8px] bg-[#1649FF] px-4 py-2 text-xs font-semibold text-white hover:bg-[#123CE0] disabled:opacity-50"
+              type="button"
+              onClick={() => setAnalystProxyOpen((prev) => !prev)}
+              className="inline-flex items-center gap-1.5 font-medium text-[#1649FF] hover:underline"
             >
-              {busy ? "Registrando..." : "Confirmar decisão"}
+              <ShieldAlert className="h-3.5 w-3.5" />
+              <span>Registrar decisão pelo cliente</span>
             </button>
           </div>
-        </form>
+
+          {analystProxyOpen &&
+            renderDecisionForm(
+              awaitingPlanningDecision ? "planning" : "final",
+              true
+            )}
+        </div>
       )}
 
       {canSubmitForApproval && (
@@ -420,26 +686,56 @@ export function ApprovalPanel({
           className="rounded-[10px] border border-[#E5E8EC] bg-white p-4"
         >
           <h3 className="font-display text-sm font-semibold text-[#23292E]">
-            Enviar entregável para aprovação
+            Concluir produção e enviar para aprovação
           </h3>
           <p className="mt-0.5 text-xs text-[#687082]">
-            Anexe o link final para notificar e liberar a avaliação do cliente.
+            Informe o link do arquivo ou registre a exceção caso a entrega não
+            utilize documento externo.
           </p>
 
           <div className="mt-3 space-y-2.5">
-            <div>
-              <label className="mb-1 block text-xs font-medium text-[#404555]">
-                URL do entregável *
-              </label>
+            <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-[#404555] select-none">
               <input
-                type="url"
-                required
-                value={submitUrl}
-                onChange={(e) => setSubmitUrl(e.target.value)}
-                placeholder="https://docs.google.com/..."
-                className="h-8.5 w-full rounded-[8px] border border-[#E5E8EC] px-3 text-xs text-[#23292E] focus:border-[#1649FF] focus:outline-none"
+                type="checkbox"
+                checked={noFileNeeded}
+                onChange={(e) => setNoFileNeeded(e.target.checked)}
+                className="h-3.5 w-3.5 rounded border-slate-300 accent-[#1649FF]"
               />
-            </div>
+              <span>
+                Entrega sem arquivo externo (aplicada no site/CMS ou apresentada
+                em reunião)
+              </span>
+            </label>
+
+            {noFileNeeded ? (
+              <div>
+                <label className="mb-1 block text-xs font-medium text-[#404555]">
+                  Onde ou como a entrega foi realizada *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={submitReference}
+                  onChange={(e) => setSubmitReference(e.target.value)}
+                  placeholder="Ex.: Otimização publicada direto no WordPress do cliente"
+                  className="h-8.5 w-full rounded-[8px] border border-[#E5E8EC] px-3 text-xs text-[#23292E] focus:border-[#1649FF] focus:outline-none"
+                />
+              </div>
+            ) : (
+              <div>
+                <label className="mb-1 block text-xs font-medium text-[#404555]">
+                  URL do entregável *
+                </label>
+                <input
+                  type="url"
+                  required
+                  value={submitUrl}
+                  onChange={(e) => setSubmitUrl(e.target.value)}
+                  placeholder="https://docs.google.com/..."
+                  className="h-8.5 w-full rounded-[8px] border border-[#E5E8EC] px-3 text-xs text-[#23292E] focus:border-[#1649FF] focus:outline-none"
+                />
+              </div>
+            )}
 
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
               <div>
@@ -461,7 +757,7 @@ export function ApprovalPanel({
                   type="text"
                   value={submitComment}
                   onChange={(e) => setSubmitComment(e.target.value)}
-                  placeholder="Resumo da entrega..."
+                  placeholder="Resumo do que foi realizado..."
                   className="h-8.5 w-full rounded-[8px] border border-[#E5E8EC] px-2.5 text-xs text-[#23292E] focus:border-[#1649FF] focus:outline-none"
                 />
               </div>
@@ -507,13 +803,14 @@ export function ApprovalPanel({
             </div>
             <div>
               <label className="mb-1 block text-xs font-medium text-[#404555]">
-                O que foi ajustado
+                Resumo do ajuste realizado *
               </label>
               <input
                 type="text"
+                required
                 value={resubmitComment}
                 onChange={(e) => setResubmitComment(e.target.value)}
-                placeholder="Resumo da revisão..."
+                placeholder="Ex.: Incluídas keywords sugeridas..."
                 className="h-8.5 w-full rounded-[8px] border border-[#E5E8EC] px-2.5 text-xs text-[#23292E] focus:border-[#1649FF] focus:outline-none"
               />
             </div>
@@ -531,7 +828,7 @@ export function ApprovalPanel({
         </form>
       )}
 
-      {!isAnalyst && !canDecidePlanning && !canDecideFinal && (
+      {!isAnalyst && !awaitingPlanningDecision && !awaitingFinalDecision && (
         <div className="rounded-[10px] border border-[#E5E8EC] bg-[#F9FAFB] px-4 py-3 text-xs text-[#687082]">
           Situação atual:{" "}
           <strong className="font-semibold text-[#23292E]">
@@ -541,23 +838,137 @@ export function ApprovalPanel({
         </div>
       )}
 
+      {isAnalyst && isTerminal && (
+        <div className="overflow-hidden rounded-[10px] border border-[#E5E8EC] bg-white">
+          <div className="flex flex-wrap items-center justify-between gap-2 bg-[#F9FAFB] px-4 py-3 text-xs">
+            <span className="text-[#404555]">
+              Entrega encerrada como{" "}
+              <strong className="font-semibold text-[#23292E]">
+                {STATUS_LABELS[delivery.status]}
+              </strong>
+              .
+            </span>
+            <button
+              type="button"
+              onClick={() => setReopenOpen((prev) => !prev)}
+              className="inline-flex items-center gap-1.5 font-medium text-[#23292E] hover:text-[#1649FF]"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              <span>Reabrir entrega</span>
+            </button>
+          </div>
+
+          {reopenOpen && (
+            <form
+              onSubmit={handleReopenDelivery}
+              className="space-y-2.5 border-t border-[#E5E8EC] p-4"
+            >
+              <p className="text-xs text-[#687082]">
+                A entrega retornará automaticamente para a etapa ativa pendente
+                mediante justificativa no histórico.
+              </p>
+              <input
+                type="text"
+                required
+                value={reopenReason}
+                onChange={(e) => setReopenReason(e.target.value)}
+                placeholder="Motivo obrigatório para reabertura..."
+                className="h-8.5 w-full rounded-[8px] border border-[#E5E8EC] px-3 text-xs text-[#23292E] focus:border-[#1649FF] focus:outline-none"
+              />
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setReopenOpen(false)}
+                  className="rounded-[8px] border border-[#E5E8EC] px-3 py-1.5 text-xs font-medium text-[#404555]"
+                >
+                  Voltar
+                </button>
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="pressable rounded-[8px] bg-[#0E0E10] px-3.5 py-1.5 text-xs font-semibold text-white disabled:opacity-50"
+                >
+                  {busy ? "Reabrindo..." : "Confirmar reabertura"}
+                </button>
+              </div>
+            </form>
+          )}
+        </div>
+      )}
+
       {isAnalyst && (
         <div className="overflow-hidden rounded-[10px] border border-[#E5E8EC] bg-white">
-          <button
-            type="button"
-            onClick={() => setEditOpen((prev) => !prev)}
-            className="flex w-full items-center justify-between px-4 py-3 text-left text-xs font-medium text-[#404555] hover:bg-[#F9FAFB]"
-          >
-            <span className="flex items-center gap-2">
+          <div className="flex items-center justify-between px-4 py-2.5">
+            <button
+              type="button"
+              onClick={() => {
+                setEditOpen((prev) => !prev);
+                setCancelOpen(false);
+              }}
+              className="flex flex-1 items-center gap-2 text-left text-xs font-medium text-[#404555] hover:text-[#23292E]"
+            >
               <SlidersHorizontal className="h-3.5 w-3.5 text-[#687082]" />
-              <span>Editar propriedades e observações internas</span>
-            </span>
-            {editOpen ? (
-              <ChevronUp className="h-3.5 w-3.5 text-[#687082]" />
-            ) : (
-              <ChevronDown className="h-3.5 w-3.5 text-[#687082]" />
+              <span>Editar cadastro e observações internas</span>
+              {editOpen ? (
+                <ChevronUp className="h-3.5 w-3.5 text-[#687082]" />
+              ) : (
+                <ChevronDown className="h-3.5 w-3.5 text-[#687082]" />
+              )}
+            </button>
+
+            {!isTerminal && (
+              <button
+                type="button"
+                onClick={() => {
+                  setCancelOpen((prev) => !prev);
+                  setEditOpen(false);
+                }}
+                className="inline-flex items-center gap-1 rounded-[6px] px-2 py-1 text-xs font-medium text-[#687082] hover:bg-rose-50 hover:text-[#DC2626]"
+              >
+                <Ban className="h-3 w-3" />
+                <span>Cancelar entrega</span>
+              </button>
             )}
-          </button>
+          </div>
+
+          {cancelOpen && !isTerminal && (
+            <form
+              onSubmit={handleCancelDelivery}
+              className="space-y-2.5 border-t border-[#E5E8EC] bg-rose-50/30 p-4"
+            >
+              <p className="text-xs font-semibold text-rose-950">
+                Cancelar esta entrega
+              </p>
+              <p className="text-xs text-rose-900/80">
+                Informe o motivo do cancelamento para registro permanente no
+                histórico.
+              </p>
+              <input
+                type="text"
+                required
+                value={cancelReason}
+                onChange={(e) => setCancelReason(e.target.value)}
+                placeholder="Ex.: Demanda substituída a pedido do cliente..."
+                className="h-8.5 w-full rounded-[8px] border border-rose-200 bg-white px-3 text-xs text-[#23292E] focus:border-[#DC2626] focus:outline-none"
+              />
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setCancelOpen(false)}
+                  className="rounded-[8px] border border-[#E5E8EC] bg-white px-3 py-1.5 text-xs font-medium text-[#404555]"
+                >
+                  Voltar
+                </button>
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="pressable rounded-[8px] bg-[#DC2626] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
+                >
+                  {busy ? "Cancelando..." : "Confirmar cancelamento"}
+                </button>
+              </div>
+            </form>
+          )}
 
           {editOpen && (
             <form
@@ -577,7 +988,7 @@ export function ApprovalPanel({
                 />
               </div>
 
-              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
                 <div>
                   <label className="mb-1 block text-xs font-medium text-[#404555]">
                     Responsável ativo
@@ -634,38 +1045,6 @@ export function ApprovalPanel({
                     className="h-8.5 w-full rounded-[8px] border border-[#E5E8EC] px-2.5 text-xs text-[#23292E] tabular-nums focus:border-[#1649FF] focus:outline-none"
                   />
                 </div>
-
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-[#404555]">
-                    Etapa administrativa
-                  </label>
-                  <select
-                    value={editStatus}
-                    onChange={(e) =>
-                      setEditStatus(e.target.value as DeliveryStatus)
-                    }
-                    className="h-8.5 w-full rounded-[8px] border border-[#E5E8EC] bg-white px-2.5 text-xs text-[#23292E] focus:border-[#1649FF] focus:outline-none"
-                  >
-                    {(metadata?.statuses || []).map((st) => (
-                      <option key={st.key} value={st.key}>
-                        {st.label_pt}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              <div>
-                <label className="mb-1 block text-xs font-medium text-[#404555]">
-                  Link do documento
-                </label>
-                <input
-                  type="url"
-                  value={editUrl}
-                  onChange={(e) => setEditUrl(e.target.value)}
-                  placeholder="https://..."
-                  className="h-8.5 w-full rounded-[8px] border border-[#E5E8EC] px-3 text-xs text-[#23292E] focus:border-[#1649FF] focus:outline-none"
-                />
               </div>
 
               <div>
@@ -688,7 +1067,7 @@ export function ApprovalPanel({
                   type="text"
                   value={editComment}
                   onChange={(e) => setEditComment(e.target.value)}
-                  placeholder="Motivo da alteração..."
+                  placeholder="Motivo da atualização de prazo ou responsável..."
                   className="h-8.5 w-full rounded-[8px] border border-[#E5E8EC] px-3 text-xs text-[#23292E] focus:border-[#1649FF] focus:outline-none"
                 />
               </div>
@@ -706,7 +1085,7 @@ export function ApprovalPanel({
                   disabled={busy}
                   className="pressable rounded-[8px] bg-[#0E0E10] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-zinc-800 disabled:opacity-50"
                 >
-                  {busy ? "Salvando..." : "Salvar alterações"}
+                  {busy ? "Salvando..." : "Salvar cadastro"}
                 </button>
               </div>
             </form>

@@ -266,6 +266,7 @@ function WorkspaceScreen() {
         delivery_type: filters.deliveryType || undefined,
         status: filters.status || undefined,
         overdue_only: filters.quickFilter === "overdue",
+        on_track_only: filters.quickFilter === "on_track",
         delivered_late_only: filters.quickFilter === "delivered_late",
         awaiting_client_only: filters.quickFilter === "awaiting_client",
         needs_reassignment_only: filters.quickFilter === "needs_reassignment",
@@ -549,13 +550,10 @@ function WorkspaceScreen() {
             ) : (
               <KanbanBoard
                 role={user.role}
-                token={token}
-                referenceDate={referenceDate}
                 items={deliveriesPage?.items || []}
                 loading={loadingList}
                 selectedDeliveryId={drawerDeliveryId}
                 onSelectDelivery={(id) => setDrawerDeliveryId(id)}
-                onBoardUpdated={() => setRefreshTick((prev) => prev + 1)}
               />
             )}
           </>

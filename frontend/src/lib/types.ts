@@ -26,6 +26,7 @@ export type DeliveriesLayoutMode = "table" | "board";
 export type QuickFilterKey =
   | "all"
   | "overdue"
+  | "on_track"
   | "delivered_late"
   | "awaiting_client"
   | "needs_reassignment"
@@ -282,6 +283,7 @@ export interface DeliveryListQuery {
   delivery_type?: string;
   status?: string;
   overdue_only?: boolean;
+  on_track_only?: boolean;
   delivered_late_only?: boolean;
   awaiting_client_only?: boolean;
   needs_reassignment_only?: boolean;
@@ -310,8 +312,8 @@ export interface DeliveryUpdateRequest {
   due_date?: string | null;
   squad_id?: number | null;
   assignee_id?: number | null;
-  status?: DeliveryStatus;
   delivery_url?: string | null;
+  delivery_reference?: string | null;
   notes?: string | null;
   comment?: string | null;
 }
@@ -336,9 +338,14 @@ export interface BulkReassignResponse {
 }
 
 export interface DeliverySubmitRequest {
-  delivery_url: string;
+  delivery_url?: string | null;
+  delivery_reference?: string | null;
   delivered_date?: string | null;
   comment?: string | null;
+}
+
+export interface DeliveryLifecycleActionRequest {
+  comment: string;
 }
 
 export interface ResubmitPlanningRequest {

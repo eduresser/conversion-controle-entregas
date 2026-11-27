@@ -49,7 +49,7 @@ export const APPROVAL_LABELS: Record<ApprovalStatus | string, string> = {
 };
 
 export const EVENT_TYPE_LABELS: Record<string, string> = {
-  imported: "Registro saneado da base histórica",
+  imported: "Demanda registrada no histórico",
   created: "Entrega cadastrada",
   status_changed: "Etapa atualizada",
   planning_approved: "Planejamento aprovado",
@@ -265,67 +265,4 @@ export function describeSlaSignal(item: DeliveryItem): SlaSignal {
     return { label: "Sem prazo definido", tone: "neutral" };
   }
   return { label: "No prazo", tone: "neutral" };
-}
-
-export function validateKanbanTransition(
-  item: DeliveryItem,
-  targetStatus: DeliveryStatus
-): { allowed: true; mode: "patch" | "submit" | "resubmit_planning" } | { allowed: false; reason: string } {
-  if (item.status === targetStatus) {
-    return { allowed: false, reason: "A entrega já está nesta etapa." };
-  }
-
-  const requiresPlanning =
-    item.delivery_type === "content" || item.delivery_type === "analysis";
-  const planningApproved =
-    item.planning_approval_status === "approved" ||
-    item.planning_approval_status === "approved_with_caveats" ||
-    item.planning_approval_status === "not_applicable";
-
-  if (targetStatus === "pending_approval") {
-    if (item.status === "approved" || item.status === "cancelled") {
-      return {
-        allowed: false,
-        reason: "Reabra a entrega antes de enviá-la novamente para aprovação.",
-      };
-    }
-    if (requiresPlanning && !planningApproved) {
-      return {
-        allowed: false,
-        reason:
-          "O planejamento precisa ser aprovado pelo cliente antes de enviar para aprovação final.",
-      };
-    }
-    return { allowed: true, mode: "submit" };
-  }
-
-  if (targetStatus === "pending_planning") {
-    if (item.delivery_type === "report") {
-      return {
-        allowed: false,
-        reason: "Entregas do tipo Relatório não possuem etapa de planejamento.",
-      };
-    }
-    if (
-      item.status === "changes_requested" &&
-      item.planning_approval_status === "rejected"
-    ) {
-      return { allowed: true, mode: "resubmit_planning" };
-    }
-    return { allowed: true, mode: "patch" };
-  }
-
-  if (
-    requiresPlanning &&
-    !planningApproved &&
-    (targetStatus === "in_production" || targetStatus === "approved")
-  ) {
-    return {
-      allowed: false,
-      reason:
-        "Aprove o planejamento primeiro antes de avançar para produção ou conclusão.",
-    };
-  }
-
-  return { allowed: true, mode: "patch" };
 }

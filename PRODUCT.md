@@ -27,7 +27,7 @@ Combina operação enxuta de entregas com regras reais do fluxo de SEO por tipo 
 ## Capabilities and Constraints
 
 - Stack confirmada: Backend Python (FastAPI, SQLAlchemy 2, Alembic, PostgreSQL 16) e Frontend Next.js 15 (App Router, TypeScript, Tailwind CSS v4).
-- Três áreas de navegação: **Entregas** (Tabela ordenável com colunas configuráveis e seleção em lote + Quadro Kanban com arrastar e soltar validado pelas regras de etapa), **Fila de Ação** (pendências imediatas por perfil) e **Indicadores** (Painel de BI & Qualidade de Dados para a Agência; Resumo Executivo da Conta para o Cliente).
+- Três áreas de navegação: **Entregas** (Tabela ordenável com colunas configuráveis e seleção em lote + Quadro Kanban visual por etapa, onde o status avança exclusivamente por ações delimitadas e validadas de cada perfil, incluindo exceção formal para entregas sem arquivo externo, cancelamento e reabertura justificados), **Fila de Ação** (pendências imediatas por perfil) e **Indicadores** (Painel de BI & Qualidade de Dados para a Agência; Resumo Executivo da Conta para o Cliente).
 - Inspeção rápida por gaveta lateral (drawer) mantendo o contexto da listagem, além de rota dedicada `/deliveries/[id]` e atalho global de busca/comandos (`Ctrl+K` / `⌘K`).
 - Isolamento estrito multi-tenant: clientes enxergam apenas entregas e métricas da própria empresa; observações operacionais internas da planilha (`notes`), flags de auditoria de importação (`quality_flags`) e dados de squads/outros clientes são exclusivos da Agência.
 - Toda a interface e textos visíveis em Português (PT-BR); código-fonte e identificadores em Inglês.

@@ -271,6 +271,7 @@ class DeliveryUpdateRequest(BaseModel):
     assignee_id: int | None = Field(default=None, gt=0)
     status: DeliveryStatusLiteral | None = None
     delivery_url: str | None = Field(default=None, max_length=1024)
+    delivery_reference: str | None = Field(default=None, max_length=500)
     notes: str | None = None
     comment: str | None = None
 
@@ -284,7 +285,7 @@ class DeliveryUpdateRequest(BaseModel):
             raise ValueError("Invalid title: expected at least 2 non-space characters.")
         return cleaned
 
-    @field_validator("notes", "comment")
+    @field_validator("delivery_reference", "notes", "comment")
     @classmethod
     def _clean_optional_text(cls, value: str | None) -> str | None:
         if value is None:
@@ -344,22 +345,45 @@ class BulkReassignResponse(BaseModel):
 
 
 class DeliverySubmitRequest(BaseModel):
-    delivery_url: str = Field(..., min_length=8, max_length=1024)
+    delivery_url: str | None = Field(default=None, max_length=1024)
+    delivery_reference: str | None = Field(default=None, max_length=500)
     delivered_date: date | None = None
     comment: str | None = None
 
     @field_validator("delivery_url")
     @classmethod
-    def _validate_url(cls, value: str) -> str:
+    def _validate_url(cls, value: str | None) -> str | None:
+        if value is None or not value.strip():
+            return None
         return validate_http_url(value)
 
-    @field_validator("comment")
+    @field_validator("delivery_reference", "comment")
     @classmethod
-    def _clean_comment(cls, value: str | None) -> str | None:
+    def _clean_text(cls, value: str | None) -> str | None:
         if value is None:
             return None
         cleaned = value.strip()
         return cleaned if cleaned else None
+
+    @model_validator(mode="after")
+    def _ensure_url_or_reference(self) -> DeliverySubmitRequest:
+        if not self.delivery_url and not self.delivery_reference:
+            raise ValueError(
+                "Informe a URL do arquivo entregue ou descreva onde/como a entrega sem arquivo foi realizada."
+            )
+        return self
+
+
+class DeliveryLifecycleActionRequest(BaseModel):
+    comment: str = Field(..., min_length=3, max_length=1000)
+
+    @field_validator("comment")
+    @classmethod
+    def _validate_reason(cls, value: str) -> str:
+        cleaned = value.strip()
+        if len(cleaned) < 3:
+            raise ValueError("Informe uma justificativa com pelo menos 3 caracteres.")
+        return cleaned
 
 
 class ResubmitPlanningRequest(BaseModel):

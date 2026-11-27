@@ -36,6 +36,7 @@ from app.schemas.delivery import (
     DeliveryDetailResponse,
     DeliveryEventResponse,
     DeliveryItemResponse,
+    DeliveryLifecycleActionRequest,
     DeliveryReassignRequest,
     DeliverySubmitRequest,
     DeliveryTypeBreakdownItem,
@@ -229,6 +230,43 @@ def _serialize_delivery_item(
     )
 
 
+def _serialize_event_for_viewer(
+    ev: DeliveryEvent,
+    *,
+    include_internal: bool,
+) -> DeliveryEventResponse:
+    if include_internal:
+        return DeliveryEventResponse.model_validate(ev)
+
+    if ev.event_type == DeliveryEventType.IMPORTED.value:
+        return DeliveryEventResponse(
+            id=ev.id,
+            delivery_id=ev.delivery_id,
+            actor_user_id=None,
+            actor_label="Equipe Conversion",
+            event_type=ev.event_type,
+            from_status=ev.from_status,
+            to_status=ev.to_status,
+            comment=None,
+            created_at=ev.created_at,
+        )
+
+    if ev.actor_label == "Histórico da Planilha":
+        return DeliveryEventResponse(
+            id=ev.id,
+            delivery_id=ev.delivery_id,
+            actor_user_id=None,
+            actor_label="Equipe Conversion",
+            event_type=ev.event_type,
+            from_status=ev.from_status,
+            to_status=ev.to_status,
+            comment=None,
+            created_at=ev.created_at,
+        )
+
+    return DeliveryEventResponse.model_validate(ev)
+
+
 def _serialize_delivery_detail(
     delivery: Delivery,
     reference_date: date,
@@ -241,7 +279,10 @@ def _serialize_delivery_detail(
         include_internal=include_internal,
     ).model_dump()
     ordered_events = sorted(delivery.events, key=lambda ev: (ev.created_at, ev.id))
-    events_payload = [DeliveryEventResponse.model_validate(ev) for ev in ordered_events]
+    events_payload = [
+        _serialize_event_for_viewer(ev, include_internal=include_internal)
+        for ev in ordered_events
+    ]
     return DeliveryDetailResponse(**item_data, events=events_payload)
 
 
@@ -765,6 +806,7 @@ def list_deliveries(
     delivery_type: str | None = None,
     status: str | None = None,
     overdue_only: bool = False,
+    on_track_only: bool = False,
     delivered_late_only: bool = False,
     awaiting_client_only: bool = False,
     needs_reassignment_only: bool = False,
@@ -807,6 +849,11 @@ def list_deliveries(
             Delivery.status.notin_(TERMINAL_STATUSES),
             Delivery.due_date.is_not(None),
             Delivery.due_date < resolved_ref,
+        )
+    if on_track_only:
+        stmt = stmt.where(
+            Delivery.status.notin_(TERMINAL_STATUSES),
+            or_(Delivery.due_date.is_(None), Delivery.due_date >= resolved_ref),
         )
     if delivered_late_only:
         stmt = stmt.where(
@@ -1023,6 +1070,9 @@ def update_delivery(
     if "delivery_url" in fields_set:
         delivery.delivery_url = payload.delivery_url
 
+    if "delivery_reference" in fields_set:
+        delivery.delivery_reference = payload.delivery_reference
+
     if "squad_id" in fields_set:
         delivery.squad_id = payload.squad_id
 
@@ -1189,10 +1239,25 @@ def submit_delivery_for_approval(
         )
 
     previous_status = delivery.status
-    delivery.delivery_url = payload.delivery_url
+    if payload.delivery_url:
+        delivery.delivery_url = payload.delivery_url
+        if payload.delivery_reference is not None:
+            delivery.delivery_reference = payload.delivery_reference
+        target_desc = payload.delivery_url
+    else:
+        delivery.delivery_url = None
+        delivery.delivery_reference = payload.delivery_reference
+        target_desc = f"sem arquivo anexado — {payload.delivery_reference}"
+
     delivery.delivered_date = resolved_delivered_date
     delivery.status = DeliveryStatus.PENDING_APPROVAL.value
     delivery.final_approval_status = ApprovalStatus.PENDING.value
+
+    event_comment = (
+        f"{payload.comment} ({target_desc})"
+        if payload.comment
+        else f"Entregável enviado para aprovação final ({target_desc})."
+    )
 
     db.add(
         DeliveryEvent(
@@ -1202,7 +1267,7 @@ def submit_delivery_for_approval(
             event_type=DeliveryEventType.SUBMITTED_FOR_APPROVAL.value,
             from_status=previous_status,
             to_status=DeliveryStatus.PENDING_APPROVAL.value,
-            comment=payload.comment or f"Entregável enviado para aprovação final ({payload.delivery_url}).",
+            comment=event_comment,
         )
     )
 
@@ -1270,7 +1335,13 @@ def resubmit_planning(
     return _serialize_delivery_detail(reloaded, resolved_ref)
 
 
-def _validate_decision_comment(payload: ApprovalDecisionRequest) -> str | None:
+def _validate_decision_comment(payload: ApprovalDecisionRequest, current_user: User) -> str | None:
+    if current_user.role == UserRole.ANALYST.value and not payload.comment:
+        raise ServiceError(
+            status_code=400,
+            user_message="Ao registrar uma decisão em nome do cliente, informe a justificativa (ex.: validado em reunião ou e-mail).",
+            context={"decision": payload.decision, "actor_role": current_user.role},
+        )
     if payload.decision in ("approve_with_caveats", "request_changes") and not payload.comment:
         raise ServiceError(
             status_code=400,
@@ -1278,6 +1349,12 @@ def _validate_decision_comment(payload: ApprovalDecisionRequest) -> str | None:
             context={"decision": payload.decision},
         )
     return payload.comment
+
+
+def _resolve_decision_actor_label(current_user: User) -> str:
+    if current_user.role == UserRole.ANALYST.value:
+        return f"{current_user.full_name} · Registro em nome do cliente"
+    return current_user.full_name
 
 
 def decide_planning(
@@ -1290,7 +1367,7 @@ def decide_planning(
     resolved_ref = reference_date or date.today()
     delivery = _load_delivery_or_404(db, delivery_id)
     ensure_delivery_access(delivery, current_user)
-    comment = _validate_decision_comment(payload)
+    comment = _validate_decision_comment(payload, current_user)
 
     if delivery.planning_approval_status == ApprovalStatus.NOT_APPLICABLE.value:
         raise ServiceError(
@@ -1336,7 +1413,7 @@ def decide_planning(
         DeliveryEvent(
             delivery_id=delivery.id,
             actor_user_id=current_user.id,
-            actor_label=current_user.full_name,
+            actor_label=_resolve_decision_actor_label(current_user),
             event_type=event_type,
             from_status=previous_status,
             to_status=delivery.status,
@@ -1359,7 +1436,7 @@ def decide_final(
     resolved_ref = reference_date or date.today()
     delivery = _load_delivery_or_404(db, delivery_id)
     ensure_delivery_access(delivery, current_user)
-    comment = _validate_decision_comment(payload)
+    comment = _validate_decision_comment(payload, current_user)
 
     if delivery.status != DeliveryStatus.PENDING_APPROVAL.value:
         raise ServiceError(
@@ -1394,7 +1471,7 @@ def decide_final(
         DeliveryEvent(
             delivery_id=delivery.id,
             actor_user_id=current_user.id,
-            actor_label=current_user.full_name,
+            actor_label=_resolve_decision_actor_label(current_user),
             event_type=event_type,
             from_status=previous_status,
             to_status=delivery.status,
@@ -1405,6 +1482,91 @@ def decide_final(
     reloaded = _commit_and_reload(db, delivery.id, action="decide_final")
     is_analyst = current_user.role == UserRole.ANALYST.value
     return _serialize_delivery_detail(reloaded, resolved_ref, include_internal=is_analyst)
+
+
+def cancel_delivery(
+    db: Session,
+    delivery_id: int,
+    payload: DeliveryLifecycleActionRequest,
+    current_user: User,
+    reference_date: date | None = None,
+) -> DeliveryDetailResponse:
+    _ensure_analyst_role(current_user, action="cancel_delivery")
+    resolved_ref = reference_date or date.today()
+    delivery = _load_delivery_or_404(db, delivery_id)
+
+    if delivery.status in TERMINAL_STATUSES:
+        raise ServiceError(
+            status_code=400,
+            user_message="Apenas entregas em andamento podem ser canceladas.",
+            context={"delivery_id": delivery.id, "status": delivery.status},
+        )
+
+    previous_status = delivery.status
+    delivery.status = DeliveryStatus.CANCELLED.value
+
+    db.add(
+        DeliveryEvent(
+            delivery_id=delivery.id,
+            actor_user_id=current_user.id,
+            actor_label=current_user.full_name,
+            event_type=DeliveryEventType.CANCELLED.value,
+            from_status=previous_status,
+            to_status=DeliveryStatus.CANCELLED.value,
+            comment=payload.comment,
+        )
+    )
+
+    reloaded = _commit_and_reload(db, delivery.id, action="cancel_delivery")
+    return _serialize_delivery_detail(reloaded, resolved_ref)
+
+
+def reopen_delivery(
+    db: Session,
+    delivery_id: int,
+    payload: DeliveryLifecycleActionRequest,
+    current_user: User,
+    reference_date: date | None = None,
+) -> DeliveryDetailResponse:
+    _ensure_analyst_role(current_user, action="reopen_delivery")
+    resolved_ref = reference_date or date.today()
+    delivery = _load_delivery_or_404(db, delivery_id)
+
+    if delivery.status not in TERMINAL_STATUSES:
+        raise ServiceError(
+            status_code=400,
+            user_message="Apenas entregas aprovadas ou canceladas podem ser reabertas.",
+            context={"delivery_id": delivery.id, "status": delivery.status},
+        )
+
+    previous_status = delivery.status
+    requires_planning = delivery.delivery_type in (
+        DeliveryType.CONTENT.value,
+        DeliveryType.ANALYSIS.value,
+    )
+    if requires_planning and delivery.planning_approval_status not in VALID_PLANNING_APPROVED_STATES:
+        target_status = DeliveryStatus.PENDING_PLANNING.value
+        delivery.planning_approval_status = ApprovalStatus.PENDING.value
+    else:
+        target_status = DeliveryStatus.IN_PRODUCTION.value
+        delivery.final_approval_status = ApprovalStatus.PENDING.value
+
+    delivery.status = target_status
+
+    db.add(
+        DeliveryEvent(
+            delivery_id=delivery.id,
+            actor_user_id=current_user.id,
+            actor_label=current_user.full_name,
+            event_type=DeliveryEventType.STATUS_CHANGED.value,
+            from_status=previous_status,
+            to_status=target_status,
+            comment=f"Entrega reaberta: {payload.comment}",
+        )
+    )
+
+    reloaded = _commit_and_reload(db, delivery.id, action="reopen_delivery")
+    return _serialize_delivery_detail(reloaded, resolved_ref)
 
 
 def bulk_reassign_deliveries(

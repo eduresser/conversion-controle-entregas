@@ -898,3 +898,137 @@ def test_internal_notes_privacy_bulk_reassign_sorting_and_bi_summary(
     assert client_summary["import_batch"] is None
     assert client_summary["quality_anomalies_count"] == 0
     assert client_summary["on_time_rate_pct"] == 100.0
+
+
+def test_action_driven_exceptions_fileless_submit_cancel_reopen_and_client_timeline_sanitization(
+    api_client: TestClient,
+    db_session: Session,
+) -> None:
+    actors = _seed_operational_actors(db_session)
+    client_a: Client = actors["client_a"]  # type: ignore[assignment]
+    ana: Assignee = actors["ana"]  # type: ignore[assignment]
+
+    analyst_headers = _login_headers(api_client, "analista@conversion.com.br")
+    client_headers = _login_headers(api_client, "cliente.vertice@conversion.com.br")
+
+    created = api_client.post(
+        "/api/deliveries",
+        headers=analyst_headers,
+        json={
+            "client_id": client_a.id,
+            "assignee_id": ana.id,
+            "delivery_type": "analysis",
+            "title": "Configuração de eventos no Google Search Console",
+            "requested_date": "2026-10-10",
+            "due_date": "2026-11-15",
+        },
+    ).json()
+    delivery_id = created["id"]
+
+    analyst_plan_no_reason = api_client.post(
+        f"/api/deliveries/{delivery_id}/planning-decision",
+        headers=analyst_headers,
+        json={"decision": "approve"},
+    )
+    assert analyst_plan_no_reason.status_code == 400
+
+    analyst_plan_ok = api_client.post(
+        f"/api/deliveries/{delivery_id}/planning-decision",
+        headers=analyst_headers,
+        json={
+            "decision": "approve",
+            "comment": "Aprovado pelo cliente durante call semanal em 12/10.",
+        },
+    )
+    assert analyst_plan_ok.status_code == 200
+    assert analyst_plan_ok.json()["status"] == "in_production"
+    assert "Registro em nome do cliente" in analyst_plan_ok.json()["events"][-1]["actor_label"]
+
+    empty_submit = api_client.post(
+        f"/api/deliveries/{delivery_id}/submit",
+        headers=analyst_headers,
+        json={"delivered_date": "2026-10-20"},
+    )
+    assert empty_submit.status_code == 422
+
+    fileless_submit = api_client.post(
+        f"/api/deliveries/{delivery_id}/submit",
+        headers=analyst_headers,
+        json={
+            "delivery_reference": "Aplicado diretamente na conta do Search Console do cliente",
+            "delivered_date": "2026-10-20",
+            "comment": "Regras de propriedade e sitemaps validados.",
+        },
+    )
+    assert fileless_submit.status_code == 200, fileless_submit.text
+    submitted_data = fileless_submit.json()
+    assert submitted_data["status"] == "pending_approval"
+    assert submitted_data["delivery_url"] is None
+    assert (
+        submitted_data["delivery_reference"]
+        == "Aplicado diretamente na conta do Search Console do cliente"
+    )
+
+    on_track_client = api_client.get(
+        "/api/deliveries",
+        headers=client_headers,
+        params={"on_track_only": "true", "reference_date": "2026-10-31"},
+    ).json()
+    assert on_track_client["total"] == 1
+    assert on_track_client["items"][0]["id"] == delivery_id
+
+    approved = api_client.post(
+        f"/api/deliveries/{delivery_id}/final-decision",
+        headers=client_headers,
+        json={"decision": "approve"},
+    )
+    assert approved.status_code == 200
+    assert approved.json()["status"] == "approved"
+
+    forbidden_reopen = api_client.post(
+        f"/api/deliveries/{delivery_id}/reopen",
+        headers=client_headers,
+        json={"comment": "Tentativa pelo cliente"},
+    )
+    assert forbidden_reopen.status_code == 403
+
+    reopened = api_client.post(
+        f"/api/deliveries/{delivery_id}/reopen",
+        headers=analyst_headers,
+        json={"comment": "Cliente solicitou incluir subdomínio adicional."},
+    )
+    assert reopened.status_code == 200
+    assert reopened.json()["status"] == "in_production"
+    assert reopened.json()["final_approval_status"] == "pending"
+
+    cancelled = api_client.post(
+        f"/api/deliveries/{delivery_id}/cancel",
+        headers=analyst_headers,
+        json={"comment": "Escopo substituído por migração completa."},
+    )
+    assert cancelled.status_code == 200
+    assert cancelled.json()["status"] == "cancelled"
+
+    from app.models.entities import DeliveryEvent, DeliveryEventType
+
+    db_session.add(
+        DeliveryEvent(
+            delivery_id=delivery_id,
+            actor_user_id=None,
+            actor_label="Pipeline Pandas (Bootstrap)",
+            event_type=DeliveryEventType.IMPORTED.value,
+            from_status=None,
+            to_status="in_production",
+            comment="Registro importado. Flags de qualidade: suspended_in_notes.",
+        )
+    )
+    db_session.commit()
+
+    client_view = api_client.get(
+        f"/api/deliveries/{delivery_id}",
+        headers=client_headers,
+    ).json()
+    imported_events = [e for e in client_view["events"] if e["event_type"] == "imported"]
+    assert len(imported_events) == 1
+    assert imported_events[0]["actor_label"] == "Equipe Conversion"
+    assert imported_events[0]["comment"] is None

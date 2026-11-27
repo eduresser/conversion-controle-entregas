@@ -14,6 +14,7 @@ from app.schemas.delivery import (
     BulkReassignResponse,
     DeliveryCreateRequest,
     DeliveryDetailResponse,
+    DeliveryLifecycleActionRequest,
     DeliveryReassignRequest,
     DeliverySortByLiteral,
     DeliverySubmitRequest,
@@ -24,12 +25,14 @@ from app.schemas.delivery import (
 )
 from app.services.delivery_service import (
     bulk_reassign_deliveries,
+    cancel_delivery,
     create_delivery,
     decide_final,
     decide_planning,
     get_delivery_detail,
     list_deliveries,
     reassign_delivery,
+    reopen_delivery,
     resubmit_planning,
     submit_delivery_for_approval,
     update_delivery,
@@ -49,6 +52,7 @@ def read_deliveries(
     delivery_type: str | None = Query(default=None),
     status_filter: str | None = Query(default=None, alias="status"),
     overdue_only: bool = Query(default=False),
+    on_track_only: bool = Query(default=False),
     delivered_late_only: bool = Query(default=False),
     awaiting_client_only: bool = Query(default=False),
     needs_reassignment_only: bool = Query(default=False),
@@ -72,6 +76,7 @@ def read_deliveries(
         delivery_type=delivery_type,
         status=status_filter,
         overdue_only=overdue_only,
+        on_track_only=on_track_only,
         delivered_late_only=delivered_late_only,
         awaiting_client_only=awaiting_client_only,
         needs_reassignment_only=needs_reassignment_only,
@@ -220,6 +225,40 @@ def post_final_decision(
     db: Session = Depends(get_db),
 ) -> DeliveryDetailResponse:
     return decide_final(
+        db=db,
+        delivery_id=delivery_id,
+        payload=payload,
+        current_user=current_user,
+        reference_date=reference_date,
+    )
+
+
+@router.post("/{delivery_id}/cancel", response_model=DeliveryDetailResponse)
+def post_cancel_delivery(
+    payload: DeliveryLifecycleActionRequest,
+    delivery_id: int = Path(..., gt=0),
+    reference_date: date | None = Query(default=None),
+    current_user: User = Depends(require_analyst),
+    db: Session = Depends(get_db),
+) -> DeliveryDetailResponse:
+    return cancel_delivery(
+        db=db,
+        delivery_id=delivery_id,
+        payload=payload,
+        current_user=current_user,
+        reference_date=reference_date,
+    )
+
+
+@router.post("/{delivery_id}/reopen", response_model=DeliveryDetailResponse)
+def post_reopen_delivery(
+    payload: DeliveryLifecycleActionRequest,
+    delivery_id: int = Path(..., gt=0),
+    reference_date: date | None = Query(default=None),
+    current_user: User = Depends(require_analyst),
+    db: Session = Depends(get_db),
+) -> DeliveryDetailResponse:
+    return reopen_delivery(
         db=db,
         delivery_id=delivery_id,
         payload=payload,
